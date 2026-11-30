@@ -32,6 +32,39 @@ test('raw input validation catches invalid named, numeric and ISO dates even aft
 
 for (const voice of [false, true]) {
   const mode = voice ? 'voice' : 'text';
+  test(`${mode}: tomorrow at noon overrides a missing or incorrect model schedule`, async () => {
+    const cases = [
+      ['Завтра в 12 напомни мне снять песни для топинамбур', '2026-11-30', '00:00', null],
+      ['Завтра в двенадцать, напомни мне снять песни для топинамбур.', null, '13:00', 5],
+      ['Напомни мне завтра в 12:00 снять песни для топинамбур.', '2026-12-02', '11:00', null],
+      ['Напомни мне снять песни для топинамбур завтра в 12.', '2026-11-30', null, null],
+    ];
+    for (const [text, event_date, event_time, event_relative_minutes] of cases) {
+      const f = fixture({now: '2026-11-30T12:43:00Z'});
+      f.tz = '+05:00';
+      await f.send(text, {...create, title: 'снять песни для топинамбур', event_date, event_time, event_relative_minutes}, voice);
+      assert.equal(f.events[0]?.event_at, '2026-12-01T07:00:00.000Z', f.replies.at(-1));
+      assert.equal(f.events[0].remind_at, f.events[0].event_at);
+      assert.match(f.replies.at(-1), /1 декабря в 12:00[\s\S]*Напомню в момент события/);
+    }
+  });
+
+  test(`${mode}: calendar days use the user's timezone and cross the year boundary`, async () => {
+    const f = fixture({now: '2026-12-30T21:30:00Z'});
+    f.tz = '+05:00'; // Уже 31 декабря по местному времени.
+    await f.send('Напомни завтра в 12 позвонить', {...create, event_date: '2026-12-31', event_time: '00:00'}, voice);
+    assert.equal(f.events[0]?.event_at, '2027-01-01T07:00:00.000Z');
+    await f.send('Запиши послезавтра встречу', {...create, event_date: null, event_time: '00:00'}, voice);
+    assert.equal(f.events[1]?.event_at, '2027-01-02T07:00:00.000Z');
+    await f.send('Сегодня в 01:00 напомни позвонить', {...create, event_date: '2027-01-01', event_time: '01:00'}, voice);
+    assert.equal(f.events.length, 2);
+    assert.match(f.replies.at(-1), /время уже прошло/iu);
+    await f.send('Завтра в 8:30 вечера напомни про концерт', {...create, event_date: null, event_time: '08:30'}, voice);
+    assert.equal(f.events[2]?.event_at, '2027-01-01T15:30:00.000Z');
+    await f.send('Завтра в 12-м кабинете встреча', {...create, event_time: '15:30'}, voice);
+    assert.equal(f.events[3]?.event_at, '2027-01-01T10:30:00.000Z');
+  });
+
   test(`${mode}: impossible raw dates cannot become March during creation`, async () => {
     for (const date of invalidInputs) {
       const f = fixture();
@@ -55,12 +88,24 @@ for (const voice of [false, true]) {
       assert.equal(f.events[0].event_at, '2096-02-29T12:00:00.000Z');
     }
   });
-  test(`${mode}: invalid model date is rejected even when input contains only a relative date`, async () => {
-    const f = fixture(); const ev = f.seed(60); const before = {...ev};
+  test(`${mode}: creation uses the explicit relative day even if the model date is invalid`, async () => {
+    const f = fixture({now: '2026-11-30T12:43:00Z'}); const ev = f.seed(60); const before = {...ev};
     await f.send('перенеси его на завтра', {...move, event_date: '2100-02-29'}, voice);
     assert.deepEqual(ev, before); assert.match(f.replies.at(-1), /календарной даты нет/);
     await f.send('создай встречу завтра', {...create, event_date: '2099-02-30'}, voice);
-    assert.equal(f.events.length, 1);
+    assert.equal(f.events[1]?.event_at, '2026-12-01T12:00:00.000Z');
+  });
+
+  test(`${mode}: quoted days and words about a deadline do not change the scheduled date`, async () => {
+    for (const text of [
+      'Запиши «Завтра в 12» на 28 февраля 2099',
+      'Запиши встречу на 28 февраля 2099, нужно подтвердить до завтра',
+      'Запиши встречу на 28 февраля 2099, завтра в 10 напомни про неё',
+    ]) {
+      const f = fixture({now: '2026-11-30T12:43:00Z'});
+      await f.send(text, create, voice);
+      assert.equal(f.events[0]?.event_at, '2099-02-28T12:00:00.000Z', text);
+    }
   });
 }
 

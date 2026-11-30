@@ -26,7 +26,7 @@ const { prepareTarget, isNewCommand, parseSelector, splitReschedule } = require(
 const { commandOffset, OFF, AMBIGUOUS, INTERVAL_QUESTION, isReminderReply } = require("../../../lib/reminderSettings");
 const { dateInputError } = require("../../../lib/dateInput");
 const { historicalListScope, utcIsoToLocalParts } = require("../../../lib/time");
-const { CANCEL, eventDialog, correctionText, eventTimeReply } = require("../../../lib/eventFollowUp");
+const { CANCEL, eventDialog, correctionText, eventTimeReply, explicitRelativeEventSchedule } = require("../../../lib/eventFollowUp");
 const { handlePlusCommand, handlePlusLink, handlePromo, handlePromoDuration } = require("../../../lib/handlers/plus");
 const { charge, release } = require("../../../lib/plusPlans");
 const { limitMessages } = require("../../../lib/plusPlanLimits");
@@ -410,6 +410,11 @@ async function handleUpdate(update) {
     parsed.title = stripForeverWord(parsed.title);
   }
 
+  const schedule = parsed.intent === "create_event" ? explicitRelativeEventSchedule(text, tz) : null;
+  if (schedule) {
+    parsed.event_date = schedule.date;
+    parsed.event_relative_minutes = null;
+  }
   if (/^(?:create_|reschedule_)/.test(parsed.intent)) {
     const invalid = dateInputError(text, parsed.event_date, tz);
     if (invalid) { await sendMessage(chatId, invalid); return; }
@@ -447,7 +452,7 @@ async function handleUpdate(update) {
   }
 
   if (creating) {
-    const explicitTime = extractExplicitEventTime(text);
+    const explicitTime = schedule?.time || extractExplicitEventTime(text);
     if (explicitTime) {
       parsed.event_time = explicitTime;
       parsed.event_relative_minutes = null;
