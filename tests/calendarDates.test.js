@@ -159,14 +159,14 @@ for (const voice of [false, true]) {
     const calendar = f.replies.at(-1);
     assert.match(calendar, /Прошлый понедельник/); assert.match(calendar, /Прошлое воскресенье/);
     assert.doesNotMatch(calendar, /До прошлой недели|Текущий понедельник|Сейчас|Будущее/);
-    const query = f.queries.at(-1); assert.match(query.sql, /event_at < \$3/);
+    const query = f.queries.findLast(({sql}) => sql.startsWith("SELECT * FROM events")); assert.match(query.sql, /event_at < \$3/);
     assert.equal(query.args[1], '2026-11-08T19:00:00.000Z');
     assert.equal(query.args[2], '2026-11-15T19:00:00.000Z');
     await f.send('Покажи последние семь дней', {intent: 'list_events', list_scope: 'last_week'}, voice);
     const rolling = f.replies.at(-1);
     assert.match(rolling, /Семь суток назад/); assert.match(rolling, /Текущий понедельник/); assert.match(rolling, /Сейчас/);
     assert.doesNotMatch(rolling, /До прошлой недели|Прошлый понедельник|Будущее/);
-    assert.equal(f.queries.at(-1).args[1], '2026-11-11T10:15:00.000Z');
+    assert.equal(f.queries.findLast(({sql}) => sql.startsWith("SELECT * FROM events")).args[1], '2026-11-11T10:15:00.000Z');
   });
 }
 

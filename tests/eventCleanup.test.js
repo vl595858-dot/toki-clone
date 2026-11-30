@@ -40,7 +40,7 @@ function cron({cleanupFailure = false, deliveryFailure = false, secret = 'test-c
     '../../../lib/db': {query: async sql => {calls.push('query'); if (deliveryFailure) throw new Error('delivery failed'); return {rows:[]};}},
     '../../../lib/telegram': {}, '../../../lib/time': {}, '../../../lib/settings': {}, '../../../lib/context': {},
     '../../../lib/handlers/reminderButtons': {}, '../../../lib/dayBefore': {sendDayBeforeReminders:async()=>0},
-    '../../../lib/reminderDelivery': {}, '../../../lib/reminderSettings': {},
+    '../../../lib/reminderDelivery': {}, '../../../lib/constants': require('../lib/constants'), '../../../lib/reminderSettings': {},
   };
   const logs=[];
   vm.runInNewContext(source,{module,require:name=>{assert.ok(mocks[name],name);return mocks[name];},process:{env:{CRON_SECRET:secret}},console:{error:(...args)=>logs.push(args)}});

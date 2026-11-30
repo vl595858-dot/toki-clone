@@ -16,6 +16,8 @@ function fixture(options = {}) {
   const state = { events: [], templates: [], ctx: {}, replies: [], queries: [], model: {}, text: '', voice: false, errors: [], tz: '+00:00' };
   state.advance = minutes => { now += minutes * 60_000; };
   let nextId = 1;
+  let contextRevision = 0;
+  state.calendarRequests = {};
   state.steps = {}; state.sent = []; state.answers = []; state.edits = [];
   function matches(row, where, args) {
     for (const match of where.matchAll(/(?:\w+\.)?(id|chat_id|recurring_id)\s*=\s*\$(\d+)/g)) {
@@ -43,11 +45,34 @@ function fixture(options = {}) {
   }
   const db = {async query(sql, args = []) {
     state.queries.push({sql, args});
+    if (sql.startsWith('DELETE FROM calendar_event_requests')) return {rows: []};
+    if (sql.startsWith('SELECT pg_advisory_xact_lock')) return {rows: []};
+    if (sql.startsWith('SELECT event_id, event_at FROM calendar_event_requests')) {
+      const row = state.calendarRequests[args[0] + ':' + args[1]];
+      return {rows: row ? [row] : []};
+    }
+    if (sql.startsWith('INSERT INTO calendar_event_requests')) {
+      state.calendarRequests[args[0] + ':' + args[1]] = {event_id: args[2], event_at: args[3]};
+      return {rows: []};
+    }
     if (/^(CREATE TABLE|ALTER TABLE|CREATE INDEX)/.test(sql)) return {rows: []};
     if (sql.startsWith('DELETE FROM document_steps')) return {rows: []};
-    if (sql.startsWith('INSERT INTO chat_context')) return {rows: []};
+    if (sql.startsWith('SELECT CASE WHEN updated_at')) {
+      if (!contextRevision && !Object.keys(state.ctx).length) return {rows: []};
+      return {rows: [{context: JSON.parse(JSON.stringify(state.ctx)), revision: String(contextRevision)}]};
+    }
+    if (sql.startsWith('INSERT INTO chat_context')) {
+      if (!sql.includes('RETURNING')) return {rows: []};
+      if (contextRevision || Object.keys(state.ctx).length) return {rows: []};
+      state.ctx = JSON.parse(args[1]);
+      return {rows: [{revision: String(++contextRevision)}]};
+    }
     if (sql.startsWith('SELECT context FROM chat_context')) return {rows: [{context: JSON.parse(JSON.stringify(state.ctx))}]};
-    if (sql.startsWith('UPDATE chat_context')) { state.ctx = JSON.parse(args[1]); return {rows: []}; }
+    if (sql.startsWith('UPDATE chat_context')) {
+      if (args.length === 3 && args[2] !== String(contextRevision)) return {rows: []};
+      state.ctx = JSON.parse(args[1]);
+      return {rows: [{revision: String(++contextRevision)}]};
+    }
     if (sql.startsWith('INSERT INTO document_steps')) { state.steps[args[0]] = {chat: args[1], payload: JSON.parse(args[2]), consumed: false}; return {rows: []}; }
     if (sql.startsWith('UPDATE document_steps')) { const row = state.steps[args[0]]; if (row && row.chat === args[1]) row.consumed = true; return {rows: []}; }
     if (sql.startsWith('SELECT payload FROM document_steps')) { const row = state.steps[args[0]]; return {rows: row && row.chat === args[1] && !row.consumed && !row.expired ? [{payload: JSON.parse(JSON.stringify(row.payload))}] : []}; }
@@ -82,7 +107,9 @@ function fixture(options = {}) {
       return {rows: [], rowCount: before - store.length};
     }
     assert.ok(sql.startsWith('UPDATE'), sql);
+    const updated = [];
     for (const row of store.filter(r => matches(r, where, args))) {
+      updated.push(row);
       const previous = {...row};
       const assignments = sql.split(' SET ')[1].split(' WHERE')[0].split(',');
       for (const assignment of assignments) {
@@ -94,16 +121,17 @@ function fixture(options = {}) {
           : (() => {throw new Error(`Unhandled assignment ${value}`);})();
       }
     }
-    return {rows: []};
+    return {rows: /RETURNING id$/.test(sql) ? updated.map(row => ({id: row.id})) : []};
   }};
   let lock = Promise.resolve();
   db.withTransaction = async fn => {
     const previous = lock; let release;
     lock = new Promise(resolve => {release = resolve;});
     await previous;
-    const snapshot = JSON.parse(JSON.stringify({events: state.events, ctx: state.ctx, steps: state.steps}));
+    const snapshot = JSON.parse(JSON.stringify({events: state.events, templates: state.templates, ctx: state.ctx, steps: state.steps, calendarRequests: state.calendarRequests}));
+    const revision = contextRevision;
     try { return await fn(db); }
-    catch (e) { Object.assign(state, snapshot); throw e; }
+    catch (e) { Object.assign(state, snapshot); contextRevision = revision; throw e; }
     finally { release(); }
   };
   const telegram = {
@@ -114,9 +142,8 @@ function fixture(options = {}) {
   const cache = new Map();
   const mocks = new Map([
     ['lib/vision.js', {recognizeImage: async () => typeof state.image === 'function' ? state.image() : state.image}],
-    ['lib/dedupe.js', {claimUpdate: async () => true}],
+    ['lib/dedupe.js', {processUpdate: async (id, action) => { await action(); return {kind: 'completed'}; }}],
     ['lib/db.js', db], ['lib/telegram.js', telegram],
-    ['lib/context.js', {loadContext: async () => state.ctx, saveContext: async (id, ctx) => {state.ctx = ctx;}}],
     ['lib/settings.js', {
       getTzOffset: async () => state.tz,
       hasTzSetting: async () => Boolean(state.tzSet),
@@ -136,7 +163,7 @@ function fixture(options = {}) {
       .replace('export const config', 'const config').replace('export const maxDuration', 'const maxDuration')
       .replace('export default async function handler', 'module.exports = async function handler');
     if (relative === 'pages/api/telegram/[secret].js') source += '\nmodule.exports.runUpdate = handleUpdate;';
-    vm.runInNewContext(source, {module, exports: module.exports, console: {...console, error: (...args) => state.errors.push(args)}, process: {...process, env: {...process.env, CRON_SECRET: process.env.CRON_SECRET || "mock-cron"}}, AbortSignal, Date: Clock, fetch: options.fetch,
+    vm.runInNewContext(source, {module, exports: module.exports, console: {...console, error: (...args) => state.errors.push(args)}, process: {...process, env: {...process.env, CRON_SECRET: process.env.CRON_SECRET || "mock-cron", TELEGRAM_WEBHOOK_SECRET: "mock-webhook"}}, AbortSignal, Date: Clock, fetch: options.fetch,
       require: name => name.startsWith('.') ? load(path.relative(root, path.resolve(path.dirname(filename), name)) + '.js') : require(name),
     }, {filename});
     return module.exports;
@@ -147,18 +174,18 @@ function fixture(options = {}) {
     await load('pages/api/telegram/[secret].js').runUpdate({message: {chat: {id: 1}, photo: [{file_id: 'mock'}], caption}});
   };
   state.callback = async data => {
-    await load('pages/api/telegram/[secret].js')({method: 'POST', query: {secret: process.env.TELEGRAM_WEBHOOK_SECRET}, body: {callback_query: {id: 'cq', data, message: {chat: {id: 1}, message_id: 10, text: 'Документ'}}}},
+    await load('pages/api/telegram/[secret].js')({method: 'POST', query: {secret: 'mock-webhook'}, body: {update_id: 1, callback_query: {id: 'cq', data, message: {chat: {id: 1}, message_id: 10, text: 'Документ'}}}},
       {status() {return this;}, json() {}, end() {}});
   };
   state.send = async (text, model, voice = false) => {
     state.text = text; state.model = model;
     await load('pages/api/telegram/[secret].js').runUpdate({message: {chat: {id: 1}, ...(voice ? {voice: {file_id: 'mock'}} : {text})}});
   };
-  state.api = async (method, body, id, query = {}) => {
+  state.api = async (method, body, id, query = {}, requestHeaders = {}) => {
     let status, response;
     const headers = {};
     const res = {setHeader(name, value) {headers[name] = value;}, status(code) {status = code; return this;}, json(value) {response = value;}, end() {}};
-    await load(`pages/api/webapp/events/${id ? '[id]' : 'index'}.js`)({method, body, query: {id, from: '2099-01-01', to: '2100-01-01', ...query}}, res);
+    await load(`pages/api/webapp/events/${id ? '[id]' : 'index'}.js`)({method, body, headers: requestHeaders, query: {id, from: '2099-01-01', to: '2100-01-01', ...query}}, res);
     return {status, response, headers};
   };
   state.seed = offset => {
@@ -168,10 +195,11 @@ function fixture(options = {}) {
     return event;
   };
   state.cron = async () => {
-    let status;
+    let status, result;
     await load('pages/api/cron/reminders.js')({headers: {authorization: `Bearer ${process.env.CRON_SECRET || "mock-cron"}`}},
-      {status(code) {status = code; return this;}, json() {}});
+      {status(code) {status = code; return this;}, json(body) {result = body;}});
     assert.equal(status, 200);
+    return result;
   };
   return state;
 }

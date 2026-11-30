@@ -49,6 +49,7 @@ async function calendarUi({initial, tz = '+00:00'} = {}) {
   }}).outputText;
   vm.runInNewContext(compiled + '\nmodule.exports.internals = {Planner, Form, Row, Move};', {
     module, exports: module.exports, Date: Clock, window, document, fetch, console, setTimeout, clearTimeout,
+    crypto: require("node:crypto").webcrypto,
     require: name => name === '../lib/time' ? timeModule.exports : ['next/head', 'next/script'].includes(name)
       ? (() => null) : localRequire(name),
   }, {filename});

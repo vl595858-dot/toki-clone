@@ -255,3 +255,74 @@ test('a calendar time move preserves the reminder interval and converts both tim
   assert.equal(selected.event_at, '2026-11-30T20:40:00.000Z');
   assert.equal(selected.remind_at, '2026-11-30T19:40:00.000Z');
 });
+
+test('a late create cannot overwrite the selection saved by a newer move button', async () => {
+  const f = setup();
+  const selected = seed(f);
+  let ready, finish;
+  const started = new Promise(resolve => { ready = resolve; });
+  const response = new Promise(resolve => { finish = resolve; });
+  f.parseHook = () => { ready(); return response; };
+
+  const earlier = f.send('Запиши завтра в 17 отправить отчёт', {});
+  await started;
+  await f.callback('rem:move:' + selected.id);
+  finish({ intent: 'create_event', title: 'Отправить отчёт', event_date: '2026-12-01', event_time: '17:00' });
+  await earlier;
+
+  assert.equal(f.ctx.pending.selection.id, selected.id);
+  await f.send('на 18:00', {});
+  assert.equal(selected.event_at, '2026-11-30T13:00:00.000Z');
+  assert.equal(f.events.find(item => item.id !== selected.id).event_at, '2026-12-01T12:00:00.000Z');
+});
+
+test('an ambiguous hyphenated destination asks for clarification and keeps the selection', async () => {
+  const f = setup();
+  const selected = seed(f);
+  await f.callback('rem:move:' + selected.id);
+  await f.send('нет, на 15-05', {});
+  assert.match(f.replies.at(-1), /15:05 или 15 мая/);
+  assert.equal(f.ctx.pending.selection.id, selected.id);
+  assert.equal(selected.event_at, '2026-11-30T07:00:00.000Z');
+  await f.send('15:05', {});
+  assert.equal(selected.event_at, '2026-11-30T10:05:00.000Z');
+});
+
+test('two cron runs fill each recurring slot once', async () => {
+  const f = setup();
+  f.templates.push({ id: 500, chat_id: 1, title: 'Повтор', frequency: 'daily', time: '12:00', remind_offset_minutes: 0 });
+  const runs = await Promise.all([f.cron(), f.cron()]);
+  assert.equal(f.events.length, 8);
+  assert.equal(new Set(f.events.map(item => item.event_at)).size, 8);
+  assert.equal(runs.reduce((sum, run) => sum + run.regenerated, 0), 8);
+});
+
+test('a failed series move rolls back the template and its old instances', async () => {
+  const f = setup();
+  const tpl = { id: 500, chat_id: 1, title: 'Встреча с командой', time: '12:00', frequency: 'daily', remind_offset_minutes: 60 };
+  f.templates.push(tpl);
+  const previous = f.seed(-1);
+  previous.recurring_id = tpl.id;
+  previous.title = tpl.title;
+  const snapshot = { ...previous };
+  f.failInsert = 1;
+  await assert.rejects(f.send('перенеси встречу с командой на 16:30 навсегда', {}), /Mock insert failed/);
+  assert.equal(f.templates[0].time, '12:00');
+  assert.deepEqual(f.events, [snapshot]);
+});
+
+test('calendar retries return the same event and a move into the past leaves it unchanged', async () => {
+  const f = setup();
+  const headers = { 'idempotency-key': 'c591b20e-79c1-46d4-98b5-fc425d841c9d' };
+  const draft = { title: 'Отправить отчёт', date: '2026-12-01', time: '16:00' };
+  const [first, retry] = await Promise.all([
+    f.api('POST', draft, undefined, {}, headers),
+    f.api('POST', draft, undefined, {}, headers),
+  ]);
+  assert.equal(first.status, 200);
+  assert.deepEqual(retry.response, first.response);
+  assert.equal(f.events.length, 1);
+  const moved = await f.api('PATCH', { date: '2026-11-29' }, first.response.id);
+  assert.equal(moved.status, 400);
+  assert.equal(f.events[0].event_at, first.response.eventAt);
+});

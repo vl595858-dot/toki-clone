@@ -58,10 +58,12 @@ CREATE TABLE IF NOT EXISTS user_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- обработанные сообщения Telegram (защита от дублей; создаётся автоматически, старше суток чистится)
+-- квитанции Telegram для безопасного повтора
 CREATE TABLE IF NOT EXISTS processed_updates (
   update_id BIGINT PRIMARY KEY,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  state TEXT NOT NULL DEFAULT 'completed'
+    CHECK (state IN ('processing', 'applying', 'completed', 'retryable', 'needs_review'))
 );
 
 -- Immutable, expiring document confirmation steps; consumed atomically with event creation.
@@ -75,3 +77,25 @@ CREATE TABLE IF NOT EXISTS document_steps (
 ALTER TABLE document_steps ENABLE ROW LEVEL SECURITY;
 
 CREATE INDEX IF NOT EXISTS document_steps_expiry_idx ON document_steps (expires_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS events_series_instant_unique
+  ON events (recurring_id, event_at) WHERE recurring_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS calendar_event_requests (
+  chat_id BIGINT NOT NULL,
+  request_id UUID NOT NULL,
+  event_id INTEGER NOT NULL,
+  event_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (chat_id, request_id)
+);
+
+ALTER TABLE recurring_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat_context ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE processed_updates ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS calendar_event_requests_created_at_idx
+  ON calendar_event_requests (created_at);
+ALTER TABLE calendar_event_requests ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE calendar_event_requests FROM anon, authenticated;

@@ -69,7 +69,7 @@ function fixture(count = 1, clock = Date) {
       };
     },
   };
-  const db = load('lib/db.js', {pg: {Pool: function () { return pool; }}});
+  const db = load('lib/db.js', {'node:async_hooks': require('node:async_hooks'), pg: {Pool: function () { return pool; }}});
   const telegram = load('lib/telegram.js', {}, {fetch: async (url, options) => {
     assert.ok(options.signal, 'Telegram requests must have a timeout');
     const body = JSON.parse(options.body);
@@ -87,7 +87,7 @@ function fixture(count = 1, clock = Date) {
     '../../../lib/context': {loadContext: async () => { if (state.contextsFail) throw new Error('context failed'); return {}; }, saveContext: async () => {}},
     '../../../lib/handlers/reminderButtons': {reminderKeyboard: () => ({inline_keyboard: []})},
     '../../../lib/dayBefore': dayBefore, '../../../lib/reminderDelivery': delivery,
-    '../../../lib/reminderSettings': require('../lib/reminderSettings'),
+    '../../../lib/constants': require('../lib/constants'), '../../../lib/reminderSettings': require('../lib/reminderSettings'),
   });
   state.run = async () => {
     let status;
@@ -119,7 +119,9 @@ for (const failure of ['http', 'api', 'network', 'invalid-json']) {
       return {ok: failure !== 'http', status: failure === 'http' ? 429 : 200,
         json: async () => { if (failure === 'invalid-json') throw new Error('invalid JSON'); return {ok: false, description: 'temporary failure'}; }};
     };
-    await f.run();
+    const failed = await f.run();
+    assert.equal(failed.processed, 1);
+    assert.equal(failed.failed, 1);
     assert.equal(f.rows[0].reminded, false);
     assert.equal(f.rows[1].reminded, true);
     assert.equal(f.locks.size, 0);

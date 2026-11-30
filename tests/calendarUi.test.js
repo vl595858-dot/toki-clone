@@ -65,6 +65,8 @@ test('add form stays open on failure, retains all fields during refresh, and ret
   assert.match(f.content(), /Временно недоступно/); assert.equal(f.input('Что нужно сделать').props.value, 'Введённый черновик');
   await f.click(f.button('Повторить сохранение')); const retry = f.pending('POST').at(-1);
   assert.equal(retry.options.body, body);
+  assert.match(first.options.headers['Idempotency-Key'], /^[\da-f-]{36}$/);
+  assert.equal(retry.options.headers['Idempotency-Key'], first.options.headers['Idempotency-Key']);
   await f.reply(retry, {id: 2, eventAt: '2026-11-17T16:45:00Z'});
   assert.equal(f.forms().length, 0);
   await f.reply(f.pending('GET').at(-1), {events: [calendarEvent({id: 2, title: 'Введённый черновик'})]});

@@ -283,8 +283,9 @@ function Planner({ initData, tzOffset }) {
     } : {}),
   }));
 
-  const add = (dk, title, time, remindOffsetMinutes) => save(`create:${dk}`, "/api/webapp/events", {
-    method: "POST", body: JSON.stringify({ title: title.trim(), date: dk, time: time || null, remindOffsetMinutes }),
+  const add = (dk, title, time, remindOffsetMinutes, requestId) => save(`create:${dk}`, "/api/webapp/events", {
+    method: "POST", headers: { "Idempotency-Key": requestId },
+    body: JSON.stringify({ title: title.trim(), date: dk, time: time || null, remindOffsetMinutes }),
   });
 
   const editEvent = (ev, title, time, remindOffsetMinutes) => {
@@ -373,7 +374,7 @@ function Planner({ initData, tzOffset }) {
                   onDelete={remove} onEdit={editEvent} onMove={move} onEditingChange={changeEditor} busy={mutating} tzOffset={tzOffset}
                   menuFor={menuFor} onMenu={toggleMenu} onCloseMenu={closeMenu}
                   adding={addFor === k} onAdd={() => { if (!mutating) setAddFor(k); }} onCancel={() => setAddFor(current => current === k ? null : current)}
-                  onSubmit={(t, tm, r) => add(k, t, tm, r)} />
+                  onSubmit={(t, tm, r, requestId) => add(k, t, tm, r, requestId)} />
               </div>
             );
           })}
@@ -478,10 +479,16 @@ function Form({ mode, title0 = "", time0 = "", remind0 = 60, onSubmit, onCancel 
   const reminderOptions = [-1, 0, 15, 30, 60, 1440, 10080];
   if (!reminderOptions.includes(remind0)) reminderOptions.push(remind0);
   const ref = useRef(null);
+  const createAttempt = useRef(null);
   useEffect(() => { if (ref.current) ref.current.focus(); }, []);
   const { saving, error, run, pending } = useAction(async () => {
     if (!title.trim()) throw new Error("Укажи название дела.");
-    return onSubmit(title, time, reminder);
+    if (mode !== "add") return onSubmit(title, time, reminder);
+    const draft = JSON.stringify([title.trim(), time, reminder]);
+    if (createAttempt.current?.draft !== draft) {
+      createAttempt.current = { draft, id: globalThis.crypto.randomUUID() };
+    }
+    return onSubmit(title, time, reminder, createAttempt.current.id);
   });
   const cancel = () => { if (!pending.current) onCancel(); };
   const go = async () => { if (await run()) onCancel(); };

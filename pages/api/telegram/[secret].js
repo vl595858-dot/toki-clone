@@ -30,7 +30,7 @@ const { CANCEL, eventDialog, correctionText, eventTimeReply } = require("../../.
 const { handlePlusCommand, handlePlusLink, handlePromo, handlePromoDuration } = require("../../../lib/handlers/plus");
 const { charge, release } = require("../../../lib/plusPlans");
 const { limitMessages } = require("../../../lib/plusPlanLimits");
-const { claimUpdate } = require("../../../lib/dedupe");
+const { processUpdate } = require("../../../lib/dedupe");
 
 
 export const config = {
@@ -43,40 +43,51 @@ export default async function handler(req, res) {
     res.status(200).send("ok");
     return;
   }
-  if (req.query.secret !== process.env.TELEGRAM_WEBHOOK_SECRET) {
+  if (!process.env.TELEGRAM_WEBHOOK_SECRET || req.query.secret !== process.env.TELEGRAM_WEBHOOK_SECRET) {
     res.status(403).end();
     return;
   }
-
-  if (!(await claimUpdate(req.body.update_id))) {
-    res.status(200).json({ ok: true, duplicate: true });
-    return;
+  const update = req.body;
+  if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0) {
+    return res.status(400).json({ ok: false, error: "invalid_update" });
   }
 
+  let outcome;
   try {
-    if (req.body.callback_query) {
-      const cq = req.body.callback_query;
-      if (String(cq.data || "").startsWith("rem:")) await handleReminderButton(cq);
-      else if (String(cq.data || "").startsWith("doc:")) await handleDocButton(cq);
-      else if (String(cq.data || "").startsWith("promo:")) await handlePromoDuration(cq);
-      else if (String(cq.data || "").startsWith("plus:")) await handlePlusLink(cq);
+    outcome = await processUpdate(update.update_id, async () => {
+      if (!update.callback_query) return handleUpdate(update);
+      const cq = update.callback_query;
+      const data = String(cq.data || "");
+      if (data.startsWith("rem:")) await handleReminderButton(cq);
+      else if (data.startsWith("doc:")) await handleDocButton(cq);
+      else if (data.startsWith("promo:")) await handlePromoDuration(cq);
+      else if (data.startsWith("plus:")) await handlePlusLink(cq);
       else await handleCallbackQuery(cq);
-    } else {
-      await handleUpdate(req.body);
-    }
-  } catch (e) {
-    console.error("handleUpdate error", e);
-    // чтобы бот не молчал при сбое — коротко сообщаем человеку
-    const errChatId = req.body?.message?.chat?.id || req.body?.callback_query?.message?.chat?.id;
-    if (errChatId) {
+    });
+  } catch (error) {
+    console.error("update receipt unavailable", update.update_id, error.code || error.name);
+    return res.status(503).json({ ok: false, error: "update_receipt_unavailable" });
+  }
+  if (outcome.error) {
+    console.error("telegram update", update.update_id, outcome.kind, outcome.error.code || outcome.error.name);
+  }
+  if (outcome.kind === "retryable" || outcome.kind === "busy") {
+    return res.status(503).json({ ok: false, retry: true });
+  }
+  if (outcome.kind === "needs_review") {
+    // The receipt prevents replay after an uncertain write. Make the problem
+    // visible without urging the person to run a potentially applied command again.
+    const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+    if (!outcome.duplicate && chatId) {
       try {
-        await sendMessage(errChatId, "Что-то пошло не так, попробуй ещё раз 🙏");
-      } catch (e2) {
-        console.error("error notice failed", e2);
+        await sendMessage(chatId, "Не удалось подтвердить результат команды. Проверь дело в списке перед повтором.");
+      } catch {
+        console.error("failed to notify about unconfirmed update", update.update_id);
       }
     }
+    return res.status(outcome.duplicate ? 200 : 500).json({ ok: false, needsReview: true });
   }
-  res.status(200).json({ ok: true });
+  return res.status(200).json({ ok: true, ...(outcome.duplicate && { duplicate: true }) });
 }
 
 function isCityDialog(pending) {
@@ -216,11 +227,8 @@ async function handleUpdate(update) {
   const tz = await getTzOffset(chatId);
   const apply = async (parsed, sourceText = text) => {
     let confirmation;
-    try {
-      await dispatch(chatId, parsed, ctx, patch, tz, sourceText, message => { confirmation = message; });
-    } finally {
-      await saveContext(chatId, { ...ctx, ...patch });
-    }
+    await dispatch(chatId, parsed, ctx, patch, tz, sourceText, message => { confirmation = message; });
+    await saveContext(chatId, { ...ctx, ...patch });
     if (confirmation) await sendMessage(chatId, confirmation);
   };
   const timeReply = eventTimeReply(text, tz);
@@ -274,6 +282,11 @@ async function handleUpdate(update) {
       await apply(parsed, pending.text || text);
       return;
     }
+  }
+
+  if (moveTime?.ambiguous) {
+    await sendMessage(chatId, moveTime.error);
+    return;
   }
 
   // При переносе на указанные часы дату берём из записи выбранного дела.

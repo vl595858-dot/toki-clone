@@ -7,6 +7,8 @@ const { limitMessages } = require("../../../../lib/plusPlanLimits");
 
 const { apiOffset, eventOffset, reminderAt } = require("../../../../lib/reminderSettings");
 
+const REQUEST_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
 export default async function handler(req, res) {
   const chatId = requireTelegramUser(req, res);
   if (!chatId) return;
@@ -47,7 +49,7 @@ export default async function handler(req, res) {
 
   if (req.method === "POST") {
     const { title, emoji, date, time, remindOffsetMinutes } = req.body || {};
-    if (!title) {
+    if (typeof title !== "string" || !title.trim()) {
       res.status(400).json({ error: "Нужно название дела" });
       return;
     }
@@ -59,33 +61,48 @@ export default async function handler(req, res) {
     const eventAtIso = toUtcIso(dateStr, timeStr, tz);
     const eventMs = new Date(eventAtIso).getTime();
 
-    // время уже прошло — не записываем, как и в боте
-    if (eventMs <= Date.now()) {
-      res.status(400).json({
-        error: time
-          ? "⚠️ Это время уже прошло — выбери другое."
-          : "⚠️ Время не указано, а 12:00 этого дня уже прошло — укажи время или другой день.",
-      });
-      return;
+    const requestId = req.headers?.["idempotency-key"];
+    if (requestId !== undefined && (typeof requestId !== "string" || !REQUEST_ID.test(requestId))) {
+      return res.status(400).json({ error: "Некорректный ключ запроса." });
     }
 
-    // напоминание по умолчанию — за час; если за нужное время уже не успеть — напомним в момент дела
     let offsetMin;
     try {
       offsetMin = apiOffset(remindOffsetMinutes, 60);
     } catch (error) {
-      res.status(400).json({ error: error.message });
-      return;
+      return res.status(400).json({ error: error.message });
     }
-    let remindAtIso = reminderAt(eventAtIso, offsetMin);
-    if (remindAtIso !== null && new Date(remindAtIso).getTime() <= Date.now()) remindAtIso = eventAtIso;
+    const save = async client => {
+      if (requestId) {
+        await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [chatId]);
+        const { rows: [saved] } = await client.query(
+          "SELECT event_id, event_at FROM calendar_event_requests WHERE chat_id=$1 AND request_id=$2",
+          [chatId, requestId]);
+        if (saved) return { status: 200, body: { id: saved.event_id, eventAt: saved.event_at } };
+      }
+      if (eventMs <= Date.now()) {
+        return { status: 400, body: { error: time
+          ? "⚠️ Это время уже прошло — выбери другое."
+          : "⚠️ Время не указано, а 12:00 этого дня уже прошло — укажи время или другой день." } };
+      }
 
-    const ins = await createEvents(chatId, 1, client => client.query(
-      `INSERT INTO events (chat_id, title, emoji, event_at, remind_at) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-      [chatId, title.trim(), emoji || "📌", eventAtIso, remindAtIso]
-    ));
-    if (!ins) return res.status(409).json({ error: limitMessages.event });
-    res.status(200).json({ id: ins.rows[0].id, eventAt: eventAtIso });
+      let remindAtIso = reminderAt(eventAtIso, offsetMin);
+      if (remindAtIso !== null && Date.parse(remindAtIso) <= Date.now()) remindAtIso = eventAtIso;
+      const ins = await createEvents(chatId, 1, tx => tx.query(
+        `INSERT INTO events (chat_id, title, emoji, event_at, remind_at) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+        [chatId, title.trim(), emoji || "📌", eventAtIso, remindAtIso]
+      ), client);
+      if (!ins) return { status: 409, body: { error: limitMessages.event } };
+      const id = ins.rows[0].id;
+      if (requestId) {
+        await client.query(
+          "INSERT INTO calendar_event_requests (chat_id, request_id, event_id, event_at) VALUES ($1,$2,$3,$4)",
+          [chatId, requestId, id, eventAtIso]);
+      }
+      return { status: 200, body: { id, eventAt: eventAtIso } };
+    };
+    const result = requestId ? await db.withTransaction(save) : await save();
+    res.status(result.status).json(result.body);
     return;
   }
 

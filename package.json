@@ -6,13 +6,14 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "prebuild": "npm test"
   },
   "dependencies": {
-    "next": "14.2.5",
+    "next": "16.4.6",
+    "pg": "8.12.0",
     "react": "18.3.1",
-    "react-dom": "18.3.1",
-    "pg": "8.12.0"
+    "react-dom": "18.3.1"
   },
   "devDependencies": {
     "react-test-renderer": "18.3.1",

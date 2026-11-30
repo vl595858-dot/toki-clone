@@ -49,6 +49,7 @@ function loadSaved() {
 export default function ConvertPage() {
   const [rates, setRates] = useState(null); // { RUB: 1, USD: 91.5, ... }
   const [failed, setFailed] = useState(false);
+  const [rateDate, setRateDate] = useState(null);
   const [codes, setCodes] = useState({ top: "RUB", bottom: "USD" });
   const [src, setSrc] = useState("top"); // в какой строке человек вводит число
   const [text, setText] = useState("");
@@ -59,7 +60,7 @@ export default function ConvertPage() {
     setFailed(false);
     fetch("/api/rates")
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rates"))))
-      .then((d) => setRates(d.rubPer))
+      .then((d) => { setRates(d.rubPer); setRateDate(d.rateDate); })
       .catch(() => setFailed(true));
   }
 
@@ -155,6 +156,9 @@ export default function ConvertPage() {
             </button>
           </div>
           {row("bottom")}
+          {rateDate && <div style={{ marginTop: 12, textAlign: "center", color: C.soft, fontSize: 13 }}>
+            Курсы ЦБ на {rateDate.split("-").reverse().join(".")}
+          </div>}
           {failed && (
             <div style={{ marginTop: 16, textAlign: "center", color: C.soft }}>
               Курсы сейчас недоступны.{" "}
