@@ -17,6 +17,31 @@ function setup() {
   return f;
 }
 
+test('a named 15-00 move asks which matching event to move and resumes with the saved clock and offset', async () => {
+  const f = setup();
+  const first = seed(f);
+  const second = seed(f, TITLE, '2026-11-30T08:00:00.000Z');
+  f.parseFailure = true;
+  await f.send('выслать партнерам ДС перенеси на 15-00 и напомни за 30 минут', {});
+  assert.equal(f.ctx.pending.type, 'choose_event');
+  assert.match(f.replies.at(-1), /Какое дело выбрать/);
+  assert.equal(second.event_at, '2026-11-30T08:00:00.000Z');
+  await f.send('2', {});
+  assert.equal(first.event_at, '2026-11-30T07:00:00.000Z');
+  assert.equal(second.event_at, '2026-11-30T10:00:00.000Z');
+  assert.equal(eventOffset(second), 30);
+});
+
+test('15-00 is also accepted as a time reply after pressing Перенос', async () => {
+  const f = setup();
+  const selected = seed(f);
+  await f.callback('rem:move:' + selected.id);
+  f.parseFailure = true;
+  await f.send('на 15-00 и напомни в момент события', {});
+  assert.equal(selected.event_at, '2026-11-30T10:00:00.000Z');
+  assert.equal(selected.remind_at, selected.event_at);
+});
+
 function seed(f, title = TITLE, at = '2026-11-30T07:00:00.000Z') {
   const event = f.seed(60);
   event.title = title;
@@ -27,6 +52,25 @@ function seed(f, title = TITLE, at = '2026-11-30T07:00:00.000Z') {
 
 for (const voice of [false, true]) {
   const mode = voice ? 'voice' : 'text';
+  test(mode + ': named move with 15-00 updates the named event and its reminder in one turn', async () => {
+    for (const command of [
+      'выслать партнерам ДС перенеси на 15-00 и напомни в момент события',
+      'перенеси «выслать партнёрам ДС» на 15-00 и напомни в момент события',
+    ]) {
+      const f = setup();
+      const selected = seed(f);
+      const other = seed(f, 'купить кофе', '2026-11-30T13:00:00.000Z');
+      const before = { ...other };
+      await f.callback('rem:move:' + other.id);
+      await f.send(command, { intent: 'reschedule_event', event_date: '2026-12-01', event_time: '16:00' }, voice);
+      assert.equal(selected.event_at, '2026-11-30T10:00:00.000Z', f.replies.at(-1));
+      assert.equal(selected.remind_at, selected.event_at);
+      assert.deepEqual(other, before);
+      assert.equal(f.ctx.pending, null);
+      assert.match(f.replies.at(-1), /30 ноября в 15:00[\s\S]*Напомню в момент события/);
+    }
+  });
+
   test(mode + ': plain напомни overrides a model interval and explicit correction applies within ten minutes', async () => {
     const f = setup();
     const other = seed(f, 'купить кофе');

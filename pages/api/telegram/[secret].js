@@ -22,7 +22,7 @@ const { handleCalendar } = require("../../../lib/handlers/calendar");
 const { handleSearchEvents } = require("../../../lib/handlers/search");
 const { handleReminderButton } = require("../../../lib/handlers/reminderButtons");
 const { handleRescheduleRecurring, handleRenameEvent } = require("../../../lib/handlers/recurringEdit");
-const { prepareTarget, isNewCommand } = require("../../../lib/targetQuery");
+const { prepareTarget, isNewCommand, parseSelector, splitReschedule } = require("../../../lib/targetQuery");
 const { commandOffset, OFF, AMBIGUOUS, INTERVAL_QUESTION, isReminderReply } = require("../../../lib/reminderSettings");
 const { dateInputError } = require("../../../lib/dateInput");
 const { historicalListScope, utcIsoToLocalParts } = require("../../../lib/time");
@@ -152,7 +152,8 @@ async function handleUpdate(update) {
   // Standalone commands leave the city chooser, including commands that return early.
   const cancelCity = /^(?:отмена|отмени|стоп)[.!?]*$/iu.test(text.trim());
   const explicitWeather = isWeatherCommand(text);
-  const standalone = !cancelCity && (isNewCommand(text) || explicitWeather ||
+  const moveCommand = splitReschedule(text);
+  const standalone = !cancelCity && (isNewCommand(text) || explicitWeather || Boolean(moveCommand) ||
     /^(?:какие\s+(?:дела|события)|что\s+у\s+меня|список\s+дел|когда\s+|(?:(?:завтра|сегодня|послезавтра)\s+)?(?:встреча|звонок|при[её]м|тренировка|стрижка|оплатить)\s+)/iu.test(text.trim()));
   if (isCityDialog(ctx.pending) && standalone) {
     ctx = { ...ctx, pending: null };
@@ -223,6 +224,7 @@ async function handleUpdate(update) {
     if (confirmation) await sendMessage(chatId, confirmation);
   };
   const timeReply = eventTimeReply(text, tz);
+  const moveTime = moveCommand && eventTimeReply(moveCommand.destination, tz);
   const correction = correctionText(text);
   const reminderReply = isReminderReply(correction);
 
@@ -270,6 +272,26 @@ async function handleUpdate(update) {
       const parsed = { ...saved, reminder_ambiguous: false, reminder_disabled: offset === OFF,
         remind_offset_minutes: offset === OFF ? null : offset };
       await apply(parsed, pending.text || text);
+      return;
+    }
+  }
+
+  // При переносе на указанные часы дату берём из записи выбранного дела.
+  if (moveTime?.time?.event_time && !moveTime.time.event_date) {
+    const target = parseSelector(moveCommand.source, tz);
+    if (target.title) {
+      const invalid = dateInputError(text, null, tz);
+      if (invalid) { await sendMessage(chatId, invalid); return; }
+      const offset = commandOffset(text);
+      await apply({
+        intent: hasForeverWord(text) ? "reschedule_recurring_event" : "reschedule_event",
+        target,
+        title: target.title,
+        event_time: moveTime.time.event_time,
+        reminder_disabled: offset === OFF,
+        remind_offset_minutes: Number.isFinite(offset) && offset !== OFF ? offset : null,
+        reminder_ambiguous: offset === AMBIGUOUS,
+      });
       return;
     }
   }
@@ -378,6 +400,10 @@ async function handleUpdate(update) {
   if (/^(?:create_|reschedule_)/.test(parsed.intent)) {
     const invalid = dateInputError(text, parsed.event_date, tz);
     if (invalid) { await sendMessage(chatId, invalid); return; }
+  }
+  if (/^reschedule_/.test(parsed.intent) && moveTime?.time?.event_time) {
+    parsed.event_time = moveTime.time.event_time;
+    parsed.event_relative_minutes = null;
   }
   if (parsed.intent === "list_events") parsed.list_scope = historicalListScope(text) || parsed.list_scope;
 

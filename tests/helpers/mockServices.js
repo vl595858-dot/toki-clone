@@ -21,6 +21,14 @@ function fixture(options = {}) {
     for (const match of where.matchAll(/(?:\w+\.)?(id|chat_id|recurring_id)\s*=\s*\$(\d+)/g)) {
       if (row[match[1]] !== args[Number(match[2]) - 1]) return false;
     }
+    for (const [, group] of where.matchAll(/\(((?:(?:translate\(title, 'Ёё', 'Ее'\)|title) ILIKE \$\d+(?: OR )?)+)\)/g)) {
+      const variants = [...group.matchAll(/(?:(translate)\(title, 'Ёё', 'Ее'\)|title) ILIKE \$(\d+)/g)];
+      const title = row.title.toLowerCase();
+      if (!variants.some(([, translated, index]) => {
+        const actual = translated ? title.replace(/ё/g, 'е') : title;
+        return actual.includes(args[Number(index) - 1].slice(1, -1).toLowerCase());
+      })) return false;
+    }
     for (const match of where.matchAll(/(?:\w+\.)?event_at\s*(>=|<=|<|>)\s*\$(\d+)/g)) {
       const actual = Date.parse(row.event_at), boundary = Date.parse(args[Number(match[2]) - 1]);
       if (!(match[1] === ">=" ? actual >= boundary : match[1] === "<=" ? actual <= boundary : match[1] === "<" ? actual < boundary : actual > boundary)) return false;

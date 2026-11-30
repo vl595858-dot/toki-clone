@@ -24,6 +24,8 @@ test('raw input validation catches invalid named, numeric and ISO dates even aft
   for (const text of invalidInputs) assert.match(dateInputError(`встреча ${text}`, '2099-03-02', '+05:00'), /календарной даты нет/, text);
   for (const text of validInputs) assert.equal(dateInputError(`встреча ${text}`, '2099-02-28', '+05:00'), null, text);
   for (const text of ['встреча в 23:30', 'встреча в 23-30', 'встреча в 23.30', 'напомни за 20-30 минут', 'Создай «30 февраля»']) assert.equal(dateInputError(text, '2099-02-28', '+05:00'), null, text);
+  for (const text of ['перенеси на 15-00', 'перенеси на 15.00']) assert.equal(dateInputError(text, null, '+05:00'), null, text);
+  for (const text of ['15-00-2099', '15/00', '2099-00-15']) assert.match(dateInputError(text, null, '+05:00'), /календарной даты нет/, text);
   assert.equal(dateInputError('29 февраля', '2096-02-29', '+05:00'), null);
   assert.match(dateInputError('29 февраля', '2100-03-01', '+05:00'), /Уточни/);
 });
