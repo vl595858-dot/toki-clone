@@ -1,3 +1,6 @@
+// React's act() helper is available only outside its production build.
+process.env.NODE_ENV = 'test';
+
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {calendarUi, calendarEvent, text, flush} = require('./helpers/calendarUi');
