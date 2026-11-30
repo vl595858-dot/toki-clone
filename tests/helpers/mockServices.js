@@ -13,6 +13,7 @@ function fixture(options = {}) {
     static now() { return now; }
   }
   const Clock = now === null ? Date : FixedDate;
+  const env = {CRON_SECRET: "mock-cron", TELEGRAM_WEBHOOK_SECRET: "mock-webhook", ...options.env};
   const state = { events: [], templates: [], ctx: {}, replies: [], queries: [], model: {}, text: '', voice: false, errors: [], tz: '+00:00' };
   state.advance = minutes => { now += minutes * 60_000; };
   let nextId = 1;
@@ -163,7 +164,7 @@ function fixture(options = {}) {
       .replace('export const config', 'const config').replace('export const maxDuration', 'const maxDuration')
       .replace('export default async function handler', 'module.exports = async function handler');
     if (relative === 'pages/api/telegram/[secret].js') source += '\nmodule.exports.runUpdate = handleUpdate;';
-    vm.runInNewContext(source, {module, exports: module.exports, console: {...console, error: (...args) => state.errors.push(args)}, process: {...process, env: {...process.env, CRON_SECRET: process.env.CRON_SECRET || "mock-cron", TELEGRAM_WEBHOOK_SECRET: "mock-webhook"}}, AbortSignal, Date: Clock, fetch: options.fetch,
+    vm.runInNewContext(source, {module, exports: module.exports, console: {...console, error: (...args) => state.errors.push(args)}, process: {env}, AbortSignal, Date: Clock, fetch: options.fetch,
       require: name => name.startsWith('.') ? load(path.relative(root, path.resolve(path.dirname(filename), name)) + '.js') : require(name),
     }, {filename});
     return module.exports;
@@ -174,7 +175,7 @@ function fixture(options = {}) {
     await load('pages/api/telegram/[secret].js').runUpdate({message: {chat: {id: 1}, photo: [{file_id: 'mock'}], caption}});
   };
   state.callback = async data => {
-    await load('pages/api/telegram/[secret].js')({method: 'POST', query: {secret: 'mock-webhook'}, body: {update_id: 1, callback_query: {id: 'cq', data, message: {chat: {id: 1}, message_id: 10, text: 'Документ'}}}},
+    await load('pages/api/telegram/[secret].js')({method: 'POST', query: {secret: env.TELEGRAM_WEBHOOK_SECRET}, body: {update_id: 1, callback_query: {id: 'cq', data, message: {chat: {id: 1}, message_id: 10, text: 'Документ'}}}},
       {status() {return this;}, json() {}, end() {}});
   };
   state.send = async (text, model, voice = false) => {
@@ -196,7 +197,7 @@ function fixture(options = {}) {
   };
   state.cron = async () => {
     let status, result;
-    await load('pages/api/cron/reminders.js')({headers: {authorization: `Bearer ${process.env.CRON_SECRET || "mock-cron"}`}},
+    await load('pages/api/cron/reminders.js')({headers: {authorization: `Bearer ${env.CRON_SECRET}`}},
       {status(code) {status = code; return this;}, json(body) {result = body;}});
     assert.equal(status, 200);
     return result;
