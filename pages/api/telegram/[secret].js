@@ -297,7 +297,8 @@ async function handleUpdate(update) {
       const local = utcIsoToLocalParts(new Date(Date.now() + time.event_relative_minutes * 60_000).toISOString(), tz);
       time = { event_date: local.dateStr, event_time: local.timeStr };
     }
-    const offset = timeReply.reminder ? commandOffset(timeReply.reminder) : undefined;
+    const savedReminder = pendingMove?.reminder_disabled || Number.isFinite(pendingMove?.remind_offset_minutes);
+    const offset = timeReply.reminder ? commandOffset(timeReply.reminder) : timeReply.remindAtEvent && !savedReminder ? 0 : undefined;
     const parsed = {
       ...time,
       intent: target.kind === "template" ? "reschedule_recurring_event" : "reschedule_event",

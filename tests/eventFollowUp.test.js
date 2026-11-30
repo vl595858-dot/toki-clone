@@ -59,12 +59,21 @@ for (const voice of [false, true]) {
     f.parseFailure = true;
     await f.send('напомни через три часа', { intent: 'set_reminder', title: 'через три часа' }, voice);
     assert.equal(selected.event_at, '2026-11-30T10:15:00.000Z');
-    assert.equal(eventOffset(selected), 60);
+    assert.equal(selected.remind_at, selected.event_at);
     assert.equal(other.event_at, '2026-11-30T13:00:00.000Z');
     assert.equal(f.ctx.pending, null);
     assert.match(f.replies.at(-1), /15:15/);
   });
 }
+
+test('a time-only move keeps the original reminder interval', async () => {
+  const f = setup();
+  const selected = seed(f);
+  await f.callback('rem:move:' + selected.id);
+  await f.send('через три часа', {});
+  assert.equal(selected.event_at, '2026-11-30T10:15:00.000Z');
+  assert.equal(eventOffset(selected), 60);
+});
 
 test('the last confirmation is saved before it invites a reply, and its deadline is not extended by listing events', async () => {
   const f = setup();
