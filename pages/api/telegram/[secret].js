@@ -7,7 +7,7 @@ const { buildContextText } = require("../../../lib/contextText");
 const { handleWeather, shouldHandleWeather, isWeatherCommand } = require("../../../lib/handlers/weather");
 const { handleCallbackQuery, handleTimezoneCityReply, handleTimezoneCommand, askCityIfNew } = require("../../../lib/handlers/timezone");
 const { handleCreateRecurringEvent, handleDeleteRecurringEvent } = require("../../../lib/handlers/recurring");
-const { resolveTarget, replyNotFound } = require("../../../lib/handlers/eventTarget");
+const { selectedTarget } = require("../../../lib/handlers/eventTarget");
 const { handleCancelReminder, handleSetReminder } = require("../../../lib/handlers/reminders");
 const { handleDeleteEvent, handleRescheduleEvent } = require("../../../lib/handlers/eventsEdit");
 const { handleCreateEvent, handleListEvents } = require("../../../lib/handlers/events");
@@ -23,9 +23,10 @@ const { handleSearchEvents } = require("../../../lib/handlers/search");
 const { handleReminderButton } = require("../../../lib/handlers/reminderButtons");
 const { handleRescheduleRecurring, handleRenameEvent } = require("../../../lib/handlers/recurringEdit");
 const { prepareTarget, isNewCommand } = require("../../../lib/targetQuery");
-const { commandOffset, OFF, AMBIGUOUS, INTERVAL_QUESTION, isIntervalOnly } = require("../../../lib/reminderSettings");
+const { commandOffset, OFF, AMBIGUOUS, INTERVAL_QUESTION, isReminderReply } = require("../../../lib/reminderSettings");
 const { dateInputError } = require("../../../lib/dateInput");
-const { historicalListScope } = require("../../../lib/time");
+const { historicalListScope, utcIsoToLocalParts } = require("../../../lib/time");
+const { CANCEL, eventDialog, correctionText, eventTimeReply } = require("../../../lib/eventFollowUp");
 const { handlePlusCommand, handlePlusLink, handlePromo, handlePromoDuration } = require("../../../lib/handlers/plus");
 const { charge, release } = require("../../../lib/plusPlans");
 const { limitMessages } = require("../../../lib/plusPlanLimits");
@@ -83,32 +84,34 @@ function isCityDialog(pending) {
     (pending?.type === "doc" && pending.step === "city");
 }
 
+const EVENT_DIALOGS = new Set(["reschedule_time", "choose_event", "reminder_interval", "reminder_offset", "snooze"]);
+
 async function handleUpdate(update) {
   const message = update.message;
   if (!message) return;
   const chatId = message.chat.id;
-  const leaveCityDialog = async () => {
+  const leaveDialog = async () => {
     const context = await loadContext(chatId);
-    if (isCityDialog(context.pending)) {
+    if (isCityDialog(context.pending) || EVENT_DIALOGS.has(context.pending?.type)) {
       await saveContext(chatId, {...context, pending:null});
     }
   };
   const plusStart = /^\/start(?:@\w+)? plus_(\S+)$/.exec(message.text?.trim() || "");
   if (plusStart || /^\/plus(?:@\w+)?$/.test(message.text?.trim() || "")) {
-    await leaveCityDialog();
+    await leaveDialog();
     await handlePlusCommand(message, plusStart?.[1]);
     return;
   }
 
   const sharedPromo = /^\/start(?:@\w+)? promo_(PLUS-[A-F0-9]{24})$/i.exec(message.text?.trim() || "");
   if (sharedPromo) {
-    await leaveCityDialog();
+    await leaveDialog();
     await handlePromo(message, "promo", sharedPromo[1]);
     return;
   }
   const promo = /^\/(promo|promogive|promocampaign|myid)(?:@\w+)?(?:\s+([^\n]+))?$/.exec(message.text?.trim() || "");
   if (promo) {
-    await leaveCityDialog();
+    await leaveDialog();
     await handlePromo(message, promo[1], promo[2]);
     return;
   }
@@ -148,9 +151,22 @@ async function handleUpdate(update) {
 
   // Standalone commands leave the city chooser, including commands that return early.
   const cancelCity = /^(?:отмена|отмени|стоп)[.!?]*$/iu.test(text.trim());
-  const standalone = !cancelCity && (isNewCommand(text) || isWeatherCommand(text) ||
+  const explicitWeather = isWeatherCommand(text);
+  const standalone = !cancelCity && (isNewCommand(text) || explicitWeather ||
     /^(?:какие\s+(?:дела|события)|что\s+у\s+меня|список\s+дел|когда\s+|(?:(?:завтра|сегодня|послезавтра)\s+)?(?:встреча|звонок|при[её]м|тренировка|стрижка|оплатить)\s+)/iu.test(text.trim()));
   if (isCityDialog(ctx.pending) && standalone) {
+    ctx = { ...ctx, pending: null };
+    await saveContext(chatId, ctx);
+  }
+
+  const pendingAction = EVENT_DIALOGS.has(ctx.pending?.type) ? ctx.pending : null;
+  const actionExpired = pendingAction?.expires_at <= Date.now();
+  if (pendingAction && CANCEL.test(text.trim())) {
+    await saveContext(chatId, { ...ctx, pending: null });
+    await sendMessage(chatId, "Хорошо, ничего не меняю.");
+    return;
+  }
+  if (pendingAction && (actionExpired || text.trim().startsWith("/"))) {
     ctx = { ...ctx, pending: null };
     await saveContext(chatId, ctx);
   }
@@ -188,46 +204,63 @@ async function handleUpdate(update) {
     return;
   }
   const docReply = ctx.pending?.type === "doc" && !standalone;
-  if (!docReply && (shouldHandleWeather(text, ctx) || ctx.pending?.type === "weather_region")) {
+  const eventReplyExpected = Boolean(pendingAction || ctx.recent_event);
+  const implicitWeather = !docReply && !eventReplyExpected && shouldHandleWeather(text, ctx);
+  if (explicitWeather || implicitWeather || ctx.pending?.type === "weather_region") {
     await handleWeather(chatId, ctx, patch, text);
-    await saveContext(chatId, {...ctx, ...patch});
+    await saveContext(chatId, {...ctx, ...patch, recent_event: null});
     return;
   }
 
-  // диалог по картинке: недостающие данные, правка, свой интервал напоминания
-  if (ctx.pending && ctx.pending.type === "doc") {
-    if (await handleDocText(chatId, text, ctx, await getTzOffset(chatId))) return;
-    ctx = { ...ctx, pending: null }; // это не ответ на вопрос — разбираем как обычную команду
+  const tz = await getTzOffset(chatId);
+  const apply = async (parsed, sourceText = text) => {
+    let confirmation;
+    try {
+      await dispatch(chatId, parsed, ctx, patch, tz, sourceText, message => { confirmation = message; });
+    } finally {
+      await saveContext(chatId, { ...ctx, ...patch });
+    }
+    if (confirmation) await sendMessage(chatId, confirmation);
+  };
+  const timeReply = eventTimeReply(text, tz);
+  const correction = correctionText(text);
+  const reminderReply = isReminderReply(correction);
+
+  // У нового дела есть собственный контекст, даже если его фраза содержит подходящую для документа дату.
+  if (ctx.pending?.type === "doc") {
+    if ((!standalone || timeReply || reminderReply) && await handleDocText(chatId, text, ctx, tz)) return;
+    ctx = { ...ctx, pending: null };
+    await saveContext(chatId, ctx);
   }
+
+  if (actionExpired && (timeReply || reminderReply || (pendingAction.type === "choose_event" &&
+      /^(?:\d+|перв\p{L}+|втор\p{L}+|трет\p{L}+|четверт\p{L}+|пят\p{L}+)[.!?)]*$/iu.test(text.trim())))) {
+    await sendMessage(chatId, "Прошло 10 минут. Выбери дело снова или укажи его название.");
+    return;
+  }
+
   // «Напомнить позже» под напоминанием: ждём, когда напомнить
   if (ctx.pending && ctx.pending.type === "snooze") {
-    if (await handleSnoozeReply(chatId, text, ctx, await getTzOffset(chatId))) return;
+    if ((!standalone || timeReply || reminderReply) && await handleSnoozeReply(chatId, text, ctx, tz, timeReply)) return;
     ctx = { ...ctx, pending: null };
+    await saveContext(chatId, ctx);
   }
 
   // бот спросил «какое из нескольких дел?» — ждём номер
   if (ctx.pending && ctx.pending.type === "choose_event") {
-    if (await handleChooseEvent(chatId, text, ctx, patch, await getTzOffset(chatId))) return;
+    if (!standalone && await handleChooseEvent(chatId, text, ctx, patch, tz)) return;
     ctx = { ...ctx, pending: null }; // новая команда отменяет прежнее ожидающее действие
     await saveContext(chatId, ctx);
   }
 
-  // часовой пояс этого конкретного чата — свой на каждого человека
-  const tz = await getTzOffset(chatId);
-
   // Ответ на уточнение выполняет сохранённое действие, а не новую догадку модели.
   if (["reminder_interval", "reminder_offset"].includes(ctx.pending?.type)) {
     const pending = ctx.pending;
-    if (/^(?:отмена|отмени|стоп)[.!?]*$/iu.test(text.trim())) {
-      await sendMessage(chatId, "Хорошо, ничего не меняю.");
-      await saveContext(chatId, { ...ctx, pending: null });
-      return;
-    }
-    if (isNewCommand(text) && !isIntervalOnly(text)) {
+    if (standalone && !reminderReply) {
       ctx = { ...ctx, pending: null };
       await saveContext(chatId, ctx);
     } else {
-      const offset = commandOffset(text, { allowBare: true });
+      const offset = commandOffset(correction, { allowBare: true });
       if (offset === undefined || offset === AMBIGUOUS) {
         await sendMessage(chatId, INTERVAL_QUESTION);
         return;
@@ -236,13 +269,89 @@ async function handleUpdate(update) {
         _selection: pending.selection || (ctx.last_event_id ? { kind: "event", id: ctx.last_event_id } : undefined) };
       const parsed = { ...saved, reminder_ambiguous: false, reminder_disabled: offset === OFF,
         remind_offset_minutes: offset === OFF ? null : offset };
-      try {
-        await dispatch(chatId, parsed, ctx, patch, tz, pending.text || text);
-      } finally {
-        await saveContext(chatId, { ...ctx, ...patch });
-      }
+      await apply(parsed, pending.text || text);
       return;
     }
+  }
+
+  const pendingMove = ctx.pending?.type === "reschedule_time" ? ctx.pending : null;
+  const recent = ctx.recent_event;
+  const recentSelection = recent?.expires_at > Date.now() ? { kind: "event", id: recent.id } : null;
+  const priorButtonSelection = pendingMove && ctx.last_event_id ? { kind: "event", id: ctx.last_event_id } : null;
+  const selection = pendingMove?.selection || priorButtonSelection || recentSelection;
+
+  if (timeReply && (selection || recent || !timeReply.commanded)) {
+    if (!selection) {
+      await sendMessage(chatId, "Уточни, какое дело перенести. Назови его или нажми «Перенос».");
+      return;
+    }
+    if (timeReply.error) {
+      await sendMessage(chatId, timeReply.error);
+      return;
+    }
+    const seriesId = timeReply.series && selection.kind === "event" &&
+      (pendingMove?.series_id || (await selectedTarget(chatId, selection)).target?.recurring_id);
+    const target = seriesId ? { kind: "template", id: seriesId } : selection;
+    let { time } = timeReply;
+    if (target.kind === "template" && Number.isFinite(time.event_relative_minutes)) {
+      const local = utcIsoToLocalParts(new Date(Date.now() + time.event_relative_minutes * 60_000).toISOString(), tz);
+      time = { event_date: local.dateStr, event_time: local.timeStr };
+    }
+    const offset = timeReply.reminder ? commandOffset(timeReply.reminder) : undefined;
+    const parsed = {
+      ...time,
+      intent: target.kind === "template" ? "reschedule_recurring_event" : "reschedule_event",
+      _selection: target,
+      reminder_disabled: offset === undefined ? pendingMove?.reminder_disabled : offset === OFF,
+      remind_offset_minutes: offset === undefined ? pendingMove?.remind_offset_minutes : Number.isFinite(offset) && offset !== OFF ? offset : null,
+      reminder_ambiguous: offset === AMBIGUOUS,
+    };
+    await apply(parsed);
+    return;
+  }
+  if (pendingMove && reminderReply) {
+    const offset = commandOffset(correction, { allowBare: true });
+    if (!Number.isFinite(offset)) {
+      await sendMessage(chatId, "Сначала уточни, на какое время перенести дело.");
+      return;
+    }
+    await saveContext(chatId, { ...ctx, pending: {
+      ...pendingMove, reminder_disabled: offset === OFF, remind_offset_minutes: offset === OFF ? null : offset,
+    } });
+    await sendMessage(chatId, "Учту эту настройку. На какое время перенести дело?");
+    return;
+  }
+  if (recent && reminderReply) {
+    const offset = commandOffset(correction, { allowBare: true });
+    if (!recentSelection) {
+      await sendMessage(chatId, "Уточни, для какого дела изменить напоминание.");
+      return;
+    }
+    if (offset !== undefined) {
+      const parsed = {
+        intent: offset === OFF ? "cancel_reminder" : "set_reminder", _selection: recentSelection,
+        remind_offset_minutes: Number.isFinite(offset) ? offset : null, reminder_ambiguous: offset === AMBIGUOUS,
+      };
+      await apply(parsed);
+      return;
+    }
+  }
+  const rename = parseRename(text);
+  const titleCorrection = /^(?:(?:нет|ой|поправка|точнее)[,:\s]+)*(?:название|назови\s+его|назови\s+это)\s*[:—-]\s*(.+)$/iu.exec(text.trim());
+  if (!pendingMove && recent && (rename?.refers_to_last || titleCorrection)) {
+    if (!recentSelection) {
+      await sendMessage(chatId, "Уточни, какое дело переименовать.");
+      return;
+    }
+    await apply({
+      intent: "rename_event", _selection: recentSelection, new_title: rename?.new_title || titleCorrection?.[1],
+    });
+    return;
+  }
+  const newTask = /^(?:а\s+)?(?:пожалуйста[, ]+)?(?:создай|добавь|запиши|запомни|напомни|напоминай)(?!\p{L})/iu.test(text.trim());
+  if ((pendingMove && standalone) || (newTask && recent)) {
+    ctx = { ...ctx, pending: null, ...(newTask ? { recent_event: null } : {}) };
+    await saveContext(chatId, ctx);
   }
 
   let parsed;
@@ -258,7 +367,6 @@ async function handleUpdate(update) {
 
   // кодовые слова решает код, а не модель:
   // «переименуй X в Y» — новое название; «навсегда» вместе с «перенеси» — перенос всей серии повторов
-  const rename = parseRename(text);
   if (rename) {
     parsed = { ...parsed, ...rename, intent: "rename_event" };
   } else if (hasForeverWord(text) && parsed.intent === "reschedule_event") {
@@ -273,24 +381,19 @@ async function handleUpdate(update) {
   if (parsed.intent === "list_events") parsed.list_scope = historicalListScope(text) || parsed.list_scope;
 
   prepareTarget(parsed, text, tz);
-  if (parsed.intent === "reschedule_event" && parsed.refers_to_last &&
-      ctx.pending?.type === "reschedule_time" && !isNewCommand(text)) {
-    parsed.intent = ctx.pending.intent || "reschedule_event";
-    parsed._selection = ctx.pending.selection;
+  if (pendingMove && !standalone && (parsed.refers_to_last || !parsed.intent || parsed.intent === "unknown")) {
+    await sendMessage(chatId, "На какое время перенести дело? Например: «завтра в 11:00» или «через три часа».");
+    return;
   }
-
   const creating = parsed.intent === "create_event" || parsed.intent === "create_recurring_event";
+  if (creating) patch.recent_event = null;
 
   // Состояние напоминания берём только из текущей команды, не из памяти модели.
   if (creating || ["reschedule_event", "reschedule_recurring_event", "set_reminder"].includes(parsed.intent)) {
-    const offset = commandOffset(text, { requireExplicitAtEvent: creating });
+    const offset = commandOffset(text);
     parsed.reminder_ambiguous = offset === AMBIGUOUS;
     parsed.reminder_disabled = offset === OFF;
     parsed.remind_offset_minutes = Number.isFinite(offset) && offset !== OFF ? offset : null;
-    if (offset === undefined && /^reschedule_/.test(parsed.intent) && ctx.pending?.type === "reschedule_time" && parsed.refers_to_last && !isNewCommand(text)) {
-      parsed.reminder_disabled = ctx.pending.reminder_disabled === true;
-      parsed.remind_offset_minutes = ctx.pending.remind_offset_minutes ?? null;
-    }
     if (parsed.intent === "set_reminder" && offset === OFF) parsed.intent = "cancel_reminder";
     if (parsed.intent === "create_recurring_event" && isBirthday(text)) {
       parsed.is_birthday = true;
@@ -314,17 +417,13 @@ async function handleUpdate(update) {
     }
   }
 
-  try {
-    await dispatch(chatId, parsed, ctx, patch, tz, text);
-  } finally {
-    await saveContext(chatId, { ...ctx, ...patch });
-  }
+  await apply(parsed);
 }
 
-async function dispatch(chatId, parsed, ctx, patch, tz, text) {
+async function dispatch(chatId, parsed, ctx, patch, tz, text, confirm) {
   if (parsed.reminder_ambiguous) {
     await sendMessage(chatId, INTERVAL_QUESTION);
-    patch.pending = { type: "reminder_interval", parsed: { ...parsed }, text };
+    patch.pending = eventDialog({ type: "reminder_interval", parsed: { ...parsed }, text });
     return;
   }
   if (parsed.intent === "weather") {
@@ -364,7 +463,7 @@ async function dispatch(chatId, parsed, ctx, patch, tz, text) {
     return;
   }
   if (parsed.intent === "create_recurring_event" && parsed.title) {
-    await handleCreateRecurringEvent(chatId, parsed, patch, tz);
+    await handleCreateRecurringEvent(chatId, parsed, patch, tz, confirm);
     return;
   }
   if (parsed.intent === "delete_recurring_event") {
@@ -372,7 +471,7 @@ async function dispatch(chatId, parsed, ctx, patch, tz, text) {
     return;
   }
   if (parsed.intent === "create_event" && parsed.title) {
-    await handleCreateEvent(chatId, parsed, patch, tz);
+    await handleCreateEvent(chatId, parsed, patch, tz, confirm);
     return;
   }
 

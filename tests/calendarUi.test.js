@@ -127,6 +127,38 @@ test('move failure keeps date input and retry moves only after acknowledgement',
   await f.unmount();
 });
 
+test('quick hourly move crosses local midnight and retries the same date and time', async () => {
+  const f = await calendarUi({ tz: '+05:00', initial: [calendarEvent({ eventAt: '2026-11-17T17:40:00Z' })] });
+  await f.click(f.buttons().find(b => b.props['aria-label'] === 'Перенести'));
+  await f.click(f.button('+3 часа'));
+  const first = f.pending('PATCH').at(-1);
+  assert.deepEqual(JSON.parse(first.options.body), { date: '2026-11-18', time: '01:40' });
+  await f.reply(first, { error: 'Перенос отклонён' }, 500);
+  await f.click(f.button('Повторить перенос'));
+  const retry = f.pending('PATCH').at(-1);
+  assert.equal(retry.options.body, first.options.body);
+  await f.reply(retry, { ok: true, eventAt: '2026-11-17T20:40:00Z' });
+  assert.match(f.content(), /01:40/);
+  await f.unmount();
+});
+
+test('move menu can set only a new time or keep the event time when choosing a quick day', async () => {
+  const f = await calendarUi({ initial: [calendarEvent()] });
+  const open = () => f.click(f.buttons().find(b => b.props['aria-label'] === 'Перенести'));
+  await open();
+  await f.change(f.root().findByProps({ type: 'time' }), '18:45');
+  await f.click(f.button('Перенести'));
+  const first = f.pending('PATCH').at(-1);
+  assert.deepEqual(JSON.parse(first.options.body), { date: '2026-11-17', time: '18:45' });
+  await f.reply(first, { ok: true, eventAt: '2026-11-17T18:45:00Z' });
+  await open();
+  await f.click(f.button('+2 дня'));
+  const second = f.pending('PATCH').at(-1);
+  assert.deepEqual(JSON.parse(second.options.body), { date: '2026-11-19', time: '18:45' });
+  await f.reply(second, { ok: true, eventAt: '2026-11-19T18:45:00Z' });
+  await f.unmount();
+});
+
 test('delete failure preserves row and error through reload and retry does not double-delete', async () => {
   const f = await calendarUi({initial: [calendarEvent()]}); const button = f.buttons().find(b => b.props['aria-label'] === 'Удалить');
   await flush(() => {button.props.onClick(); button.props.onClick();});

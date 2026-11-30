@@ -89,13 +89,13 @@ for (const voice of [false, true]) {
     assert.ok(f.events.includes(first)); assert.ok(!f.events.includes(second));
   });
   test(`${mode}: pronoun uses unambiguous last event, new independent command cancels old selection`, async () => {
-    const f = fixture(); const first = event(f, 'Встреча с Иваном'); const second = event(f, 'Встреча с Иваном', '2099-11-24T10:00:00.000Z');
+    const f = fixture({now: '2099-11-30T09:00:00Z'}); const first = event(f, 'Встреча с Иваном'); const second = event(f, 'Встреча с Иваном', '2099-11-24T10:00:00.000Z');
     await f.send('удали встречу с Иваном', {intent: 'delete_event', title: 'встреча', refers_to_last: true}, voice);
     pending(f);
     await f.send('создай задачу в 12:00', {intent: 'create_event', title: 'Новая задача', event_date: '2099-12-05', event_time: '12:00'}, voice);
     assert.equal(f.ctx.pending, null); assert.equal(f.events.length, 3);
     await f.send('перенеси его на завтра', {...move, title: 'Встреча с Иваном'}, voice);
-    assert.equal(f.events[2].event_at, '2099-12-01T15:00:00.000Z');
+    assert.equal(f.events[2].event_at, '2099-12-01T12:00:00.000Z');
     assert.equal(first.event_at, '2099-11-23T10:00:00.000Z'); assert.equal(second.event_at, '2099-11-24T10:00:00.000Z');
   });
   for (const action of ['delete_recurring_event', 'reschedule_recurring_event', 'rename_event']) {
@@ -151,7 +151,7 @@ test('cancellation and invalid number cannot execute a pending action', async ()
 
 
 test('selected event is retained through a second question for reschedule time', async () => {
-  const f = fixture(); const first = event(f, 'Встреча с Иваном'); const second = event(f, 'Встреча с Иваном', '2099-11-24T10:00:00.000Z');
+  const f = fixture({now: '2099-11-30T09:00:00Z'}); const first = event(f, 'Встреча с Иваном'); const second = event(f, 'Встреча с Иваном', '2099-11-24T10:00:00.000Z');
   await f.send('перенеси встречу с Иваном', {intent: 'reschedule_event'}); pending(f);
   await f.send('1', {});
   assert.equal(f.ctx.pending.type, 'reschedule_time');
@@ -161,7 +161,7 @@ test('selected event is retained through a second question for reschedule time',
 });
 
 test('selected series is retained through a second question for new schedule', async () => {
-  const f = fixture(); const first = template(f, 101, 1); const second = template(f, 102, 4);
+  const f = fixture({now: '2099-11-30T09:00:00Z'}); const first = template(f, 101, 1); const second = template(f, 102, 4);
   await f.send('перенеси встречу с Иваном навсегда', {intent: 'reschedule_event'}); pending(f, 'template');
   await f.send('2', {});
   assert.equal(f.ctx.pending.type, 'reschedule_time');

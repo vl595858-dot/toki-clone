@@ -7,13 +7,14 @@ const root = path.resolve(__dirname, '../..');
 
 // Runs real handlers and SQL construction against an in-memory service substitute.
 function fixture(options = {}) {
-  const now = options.now ? Date.parse(options.now) : null;
+  let now = options.now ? Date.parse(options.now) : null;
   class FixedDate extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
     static now() { return now; }
   }
   const Clock = now === null ? Date : FixedDate;
   const state = { events: [], templates: [], ctx: {}, replies: [], queries: [], model: {}, text: '', voice: false, errors: [], tz: '+00:00' };
+  state.advance = minutes => { now += minutes * 60_000; };
   let nextId = 1;
   state.steps = {}; state.sent = []; state.answers = []; state.edits = [];
   function matches(row, where, args) {
@@ -98,7 +99,7 @@ function fixture(options = {}) {
     finally { release(); }
   };
   const telegram = {
-    sendMessage: async (id, text, options) => {state.replies.push(text); state.sent.push({id, text, options}); return true;},
+    sendMessage: async (id, text, options) => {state.replies.push(text); state.sent.push({id, text, options}); await state.onSend?.(text); return true;},
     answerCallbackQuery: async (id, text) => {state.answers.push({id, text}); return true;},
     editMessageText: async (...args) => {state.edits.push(args); return true;},
   };

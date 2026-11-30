@@ -17,7 +17,7 @@ test('command distinguishes off, at event, interval, zero, and unspecified', () 
 
 for (const voice of [false, true]) {
   const mode = voice ? 'voice' : 'text';
-  test(`${mode}: a date-only reminder uses local noon and reminds an hour earlier`, async () => {
+  test(`${mode}: a date-only reminder uses local noon and reminds at that time`, async () => {
     for (const eventTime of ['00:00', null]) {
       const f = fixture({now: '2026-11-27T08:44:00Z'});
       f.tz = '+05:00';
@@ -26,18 +26,18 @@ for (const voice of [false, true]) {
         event_date: '2026-11-30', event_time: eventTime, remind_offset_minutes: 0,
       }, voice);
       assert.equal(f.events[0].event_at, '2026-11-30T07:00:00.000Z');
-      assert.equal(f.events[0].remind_at, '2026-11-30T06:00:00.000Z');
+      assert.equal(f.events[0].remind_at, '2026-11-30T07:00:00.000Z');
       assert.match(f.replies.at(-1), /30 ноября в 12:00/);
-      assert.match(f.replies.at(-1), /Напомню за час до события \(в 11:00\)/);
+      assert.match(f.replies.at(-1), /Напомню в момент события/);
     }
   });
   test(`${mode}: explicit time and reminder choices override the defaults independently`, async () => {
     const cases = [
-      ['в 00:00', '00:00', '2026-11-30T00:00:00.000Z', 60],
-      ['в полночь', '00:00', '2026-11-30T00:00:00.000Z', 60],
-      ['в ноль часов', '00:00', '2026-11-30T00:00:00.000Z', 60],
-      ['в 15:00', '00:00', '2026-11-30T15:00:00.000Z', 60],
-      ['в шесть вечера', '18:00', '2026-11-30T18:00:00.000Z', 60],
+      ['в 00:00', '00:00', '2026-11-30T00:00:00.000Z', 0],
+      ['в полночь', '00:00', '2026-11-30T00:00:00.000Z', 0],
+      ['в ноль часов', '00:00', '2026-11-30T00:00:00.000Z', 0],
+      ['в 15:00', '00:00', '2026-11-30T15:00:00.000Z', 0],
+      ['в шесть вечера', '18:00', '2026-11-30T18:00:00.000Z', 0],
       [', за 30 минут', '00:00', '2026-11-30T12:00:00.000Z', 30],
       [', в момент события', '00:00', '2026-11-30T12:00:00.000Z', 0],
       [', без напоминаний', '00:00', '2026-11-30T12:00:00.000Z', -1],
@@ -54,7 +54,7 @@ for (const voice of [false, true]) {
   });
   test(`${mode}: a near-term relative task still reminds at the event if an hour is unavailable`, async () => {
     const f = fixture({now: '2026-11-27T08:44:00Z'});
-    await f.send('Напомни через полчаса отправить договоры', {
+    await f.send('Запиши через полчаса отправить договоры', {
       intent: 'create_event', title: 'отправить договоры', event_relative_minutes: 30,
     }, voice);
     assert.equal(f.events[0].event_at, '2026-11-27T09:14:00.000Z');
@@ -113,10 +113,10 @@ test('recurring creation keeps separate defaults for ordinary tasks and birthday
     weekday: 'monday', event_time: '00:00', remind_offset_minutes: 0,
   });
   assert.equal(ordinary.templates[0].time, '12:00');
-  assert.equal(ordinary.templates[0].remind_offset_minutes, 60);
+  assert.equal(ordinary.templates[0].remind_offset_minutes, 0);
 
   const birthday = fixture({now: '2026-11-27T08:44:00Z'});
-  await birthday.send('Напомни про день рождения 5 мая каждый год', {
+  await birthday.send('Запиши день рождения 5 мая каждый год', {
     intent: 'create_recurring_event', title: 'День рождения', recurring_frequency: 'yearly',
     recurring_month: 5, recurring_month_day: 5, event_time: '00:00', remind_offset_minutes: 0,
   });

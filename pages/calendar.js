@@ -301,8 +301,8 @@ function Planner({ initData, tzOffset }) {
     return saved;
   };
 
-  const move = async (ev, dk) => {
-    const saved = await patchEvent(ev.id, { date: dk, time: ev.time });
+  const move = async (ev, destination) => {
+    const saved = await patchEvent(ev.id, destination);
     if (saved) closeMenu(ev.id);
     return saved;
   };
@@ -370,7 +370,7 @@ function Planner({ initData, tzOffset }) {
             return (
               <div key={k} ref={(el) => (refs.current[k] = el)} style={{ marginBottom: 18 }}>
                 <Day date={d} today={today} items={byDay[k] || []}
-                  onDelete={remove} onEdit={editEvent} onMove={move} onEditingChange={changeEditor} busy={mutating}
+                  onDelete={remove} onEdit={editEvent} onMove={move} onEditingChange={changeEditor} busy={mutating} tzOffset={tzOffset}
                   menuFor={menuFor} onMenu={toggleMenu} onCloseMenu={closeMenu}
                   adding={addFor === k} onAdd={() => { if (!mutating) setAddFor(k); }} onCancel={() => setAddFor(current => current === k ? null : current)}
                   onSubmit={(t, tm, r) => add(k, t, tm, r)} />
@@ -400,16 +400,16 @@ function Planner({ initData, tzOffset }) {
   );
 }
 
-function Day({ date, today, items, onDelete, onEdit, onMove, onEditingChange, busy, menuFor, onMenu, onCloseMenu, adding, onAdd, onCancel, onSubmit }) {
+function Day({ date, today, items, onDelete, onEdit, onMove, onEditingChange, busy, tzOffset, menuFor, onMenu, onCloseMenu, adding, onAdd, onCancel, onSubmit }) {
   const isToday = same(date, today);
   const isPast = date < today && !isToday;
 
   const row = (ev) => (
     <Row key={ev.id} ev={ev} isPast={isPast}
       onDelete={() => onDelete(ev)}
-      onEdit={(t, tm, r) => onEdit(ev, t, tm, r)} onMove={(dk) => onMove(ev, dk)}
+      onEdit={(t, tm, r) => onEdit(ev, t, tm, r)} onMove={destination => onMove(ev, destination)}
       menuOpen={menuFor === ev.id} onMenu={() => onMenu(ev)} onCloseMenu={() => onCloseMenu(ev.id)}
-      base={isPast ? today : date} onEditingChange={onEditingChange} busy={busy} />
+      base={isPast ? today : date} onEditingChange={onEditingChange} busy={busy} tzOffset={tzOffset} />
   );
 
   return (
@@ -430,7 +430,7 @@ function Day({ date, today, items, onDelete, onEdit, onMove, onEditingChange, bu
   );
 }
 
-function Row({ ev, isPast, onDelete, onEdit, onMove, menuOpen, onMenu, onCloseMenu, base, onEditingChange, busy }) {
+function Row({ ev, isPast, onDelete, onEdit, onMove, menuOpen, onMenu, onCloseMenu, base, onEditingChange, busy, tzOffset }) {
   const [editing, setEditing] = useState(false);
   const deletion = useAction(onDelete);
   useEffect(() => () => onEditingChange(ev.id, null), [ev.id, onEditingChange]);
@@ -457,16 +457,16 @@ function Row({ ev, isPast, onDelete, onEdit, onMove, menuOpen, onMenu, onCloseMe
             <button disabled={busy} onClick={(e) => { e.stopPropagation(); onMenu(); }} style={{
               border: "none", background: "transparent", color: C.warn, fontSize: 12, cursor: "pointer",
               padding: "3px 0 0", textDecoration: "underline", textUnderlineOffset: 2,
-            }}>Перенести на другой день</button>
+            }}>Перенести</button>
           )}
         </div>
-        {!isPast && <button disabled={busy} onClick={onMenu} style={{ border: "none", background: "transparent", color: C.soft, fontSize: 14, cursor: "pointer", padding: "2px 4px" }} aria-label="Перенести">⋯</button>}
+        {!isPast && <button disabled={busy} onClick={onMenu} style={{ ...chip, padding: "5px 8px", color: C.accent, background: C.accentSoft }} aria-label="Перенести">Перенос</button>}
         <button disabled={deletion.saving} onClick={() => deletion.run()} style={{ border: "none", background: "transparent", color: C.line, fontSize: 17, cursor: "pointer", padding: "0 2px" }} aria-label="Удалить">×</button>
       </div>
       {deletion.error && <div role="alert" style={{ color: C.warn, fontSize: 13 }}>
         Не удалось удалить. {deletion.error} <button disabled={deletion.saving} onClick={() => deletion.run()} style={chip}>Повторить удаление</button>
       </div>}
-      {menuOpen && <Move base={base} past={isPast} onPick={onMove} onClose={onCloseMenu} />}
+      {menuOpen && <Move event={ev} base={base} past={isPast} tzOffset={tzOffset} onPick={onMove} onClose={onCloseMenu} />}
     </div>
   );
 }
@@ -514,22 +514,35 @@ function Form({ mode, title0 = "", time0 = "", remind0 = 60, onSubmit, onCancel 
   );
 }
 
-function Move({ base, past, onPick, onClose }) {
+function Move({ event, base, past, tzOffset, onPick, onClose }) {
   const [custom, setCustom] = useState("");
-  const [lastAttempt, setLastAttempt] = useState("");
+  const [time, setTime] = useState(event.time);
+  const [lastAttempt, setLastAttempt] = useState(null);
   const { saving, error, run, pending } = useAction(onPick);
-  const go = async date => {
-    if (!date || pending.current) return;
-    setLastAttempt(date);
-    if (await run(date)) onClose();
+  const go = async destination => {
+    if (!destination || pending.current) return;
+    setLastAttempt(destination);
+    if (await run(destination)) onClose();
   };
+  const byHours = [1, 2, 3].map(hours => {
+    const timestamp = new Date(event.eventAt).getTime() + hours * 3_600_000;
+    const local = utcIsoToLocalParts(new Date(timestamp).toISOString(), tzOffset);
+    return { hours, timestamp, date: local.dateStr, time: local.timeStr };
+  }).filter(option => option.timestamp > Date.now());
   const opts = [[past ? "Завтра" : "+1 день",1],["+2 дня",2],["+3 дня",3],["Через неделю",7]];
   return (
     <div style={{ background: C.paper, border: `1px solid ${C.line}`, borderRadius: 10, padding: 10, marginBottom: 8, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-      {opts.map(([l, n]) => <button disabled={saving} key={l} onClick={() => go(key(addD(base, n)))} style={chip}>{l}</button>)}
+      {byHours.map(({ hours, date, time }) => (
+        <button disabled={saving} key={hours} onClick={() => go({ date, time })} style={chip}>
+          {hours === 1 ? "+1 час" : `+${hours} часа`}
+        </button>
+      ))}
+      {opts.map(([label, days]) => <button disabled={saving} key={label} onClick={() => go({ date: key(addD(base, days)), time: event.time })} style={chip}>{label}</button>)}
       <input disabled={saving} aria-label="Новая дата" type="date" value={custom} onChange={(e) => setCustom(e.target.value)}
         style={{ fontSize: 12, border: `1px solid ${C.line}`, borderRadius: 6, padding: "5px 6px", background: "#fff" }} />
-      <button disabled={saving || !custom} onClick={() => go(custom)} style={{ ...chip, background: C.accent, color: "#fff", border: "none" }}>{saving ? "Сохраняю…" : "Перенести"}</button>
+      <input disabled={saving} aria-label="Новое время" type="time" value={time} onChange={e => setTime(e.target.value)}
+        style={{ fontSize: 12, border: `1px solid ${C.line}`, borderRadius: 6, padding: "5px 6px", background: "#fff" }} />
+      <button disabled={saving || !time || (!custom && time === event.time)} onClick={() => go({ date: custom || event.date, time })} style={{ ...chip, background: C.accent, color: "#fff", border: "none" }}>{saving ? "Сохраняю…" : "Перенести"}</button>
       <button disabled={saving} onClick={() => { if (!pending.current) onClose(); }} style={{ border: "none", background: "transparent", color: C.soft, fontSize: 12, cursor: "pointer", marginLeft: "auto" }}>отмена</button>
       {error && <div role="alert" style={{ color: C.warn, fontSize: 13, width: "100%" }}>
         Не удалось перенести. {error} <button disabled={saving} onClick={() => go(lastAttempt)} style={chip}>Повторить перенос</button>
