@@ -24,6 +24,7 @@ const { handleReminderButton } = require("../../../lib/handlers/reminderButtons"
 const { handleRescheduleRecurring, handleRenameEvent } = require("../../../lib/handlers/recurringEdit");
 const { prepareTarget, isNewCommand, parseSelector, splitReschedule } = require("../../../lib/targetQuery");
 const { commandOffset, OFF, AMBIGUOUS, INTERVAL_QUESTION, isReminderReply } = require("../../../lib/reminderSettings");
+const { unquotedText } = require("../../../lib/reminderInterval");
 const { dateInputError } = require("../../../lib/dateInput");
 const { historicalListScope, utcIsoToLocalParts } = require("../../../lib/time");
 const { CANCEL, eventDialog, correctionText, eventTimeReply, explicitRelativeEventSchedule } = require("../../../lib/eventFollowUp");
@@ -408,6 +409,9 @@ async function handleUpdate(update) {
   } else if (hasForeverWord(text) && parsed.intent === "reschedule_event") {
     parsed.intent = "reschedule_recurring_event";
     parsed.title = stripForeverWord(parsed.title);
+  } else if (parsed.intent === "delete_event" &&
+      /(?<!\p{L})(?:навсегда|насовсем|все\s+(?:будущие\s+)?повторы)(?!\p{L})/iu.test(unquotedText(text))) {
+    parsed.intent = "delete_recurring_event";
   }
 
   const schedule = parsed.intent === "create_event" ? explicitRelativeEventSchedule(text, tz) : null;

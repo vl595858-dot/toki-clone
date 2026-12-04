@@ -39,6 +39,8 @@ function fixture(options = {}) {
     if (/remind_at IS NOT NULL/.test(where) && row.remind_at == null) return false;
     if (/reminded = FALSE/.test(where) && row.reminded) return false;
     if (/event_at < now\(\) - interval '30 days'/.test(where) && Date.parse(row.event_at) >= Clock.now() - 30 * 86400000) return false;
+    if (/event_at >= now\(\)(?!\s*-)/.test(where) && Date.parse(row.event_at) < Clock.now()) return false;
+    if (/event_at < now\(\)(?!\s*-)/.test(where) && Date.parse(row.event_at) >= Clock.now()) return false;
     if (/done_at IS NULL/.test(where) && row.done_at != null) return false;
     if (/remind_at <= now\(\)/.test(where) && (row.remind_at == null || Date.parse(row.remind_at) > Date.now())) return false;
     if (/event_at <= now\(\) \+ interval '3 days'/.test(where) && Date.parse(row.event_at) > Date.now() + 3 * 86400000) return false;
@@ -103,9 +105,14 @@ function fixture(options = {}) {
     }
     const where = sql.split('WHERE')[1];
     if (sql.startsWith('DELETE')) {
-      const before = store.length;
-      for (let i = store.length - 1; i >= 0; i--) if (matches(store[i], where, args)) store.splice(i, 1);
-      return {rows: [], rowCount: before - store.length};
+      const deleted = store.filter(row => matches(row, where, args));
+      for (const row of deleted) {
+        store.splice(store.indexOf(row), 1);
+        if (table === 'recurring_events') {
+          for (const event of state.events) if (event.recurring_id === row.id) event.recurring_id = null;
+        }
+      }
+      return {rows: /RETURNING id$/.test(sql) ? deleted.map(row => ({id: row.id})) : [], rowCount: deleted.length};
     }
     assert.ok(sql.startsWith('UPDATE'), sql);
     const updated = [];
@@ -182,11 +189,11 @@ function fixture(options = {}) {
     state.text = text; state.model = model;
     await load('pages/api/telegram/[secret].js').runUpdate({message: {chat: {id: 1}, ...(voice ? {voice: {file_id: 'mock'}} : {text})}});
   };
-  state.api = async (method, body, id, query = {}, requestHeaders = {}) => {
+  state.api = async (method, body, id, query = {}, requestHeaders = {}, resource = 'events') => {
     let status, response;
     const headers = {};
     const res = {setHeader(name, value) {headers[name] = value;}, status(code) {status = code; return this;}, json(value) {response = value;}, end() {}};
-    await load(`pages/api/webapp/events/${id ? '[id]' : 'index'}.js`)({method, body, headers: requestHeaders, query: {id, from: '2099-01-01', to: '2100-01-01', ...query}}, res);
+    await load(`pages/api/webapp/${resource}/${id ? '[id]' : 'index'}.js`)({method, body, headers: requestHeaders, query: {id, from: '2099-01-01', to: '2100-01-01', ...query}}, res);
     return {status, response, headers};
   };
   state.seed = offset => {

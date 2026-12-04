@@ -175,6 +175,36 @@ test('delete failure preserves row and error through reload and retry does not d
   assert.doesNotMatch(f.content(), /Исходное дело/); await f.unmount();
 });
 
+test('calendar offers a choice for a repeat and stops the entire series only after selection', async () => {
+  const past = calendarEvent({id: 1, title: 'Прошедший повтор', eventAt: '2026-11-17T10:00:00Z', recurring: true, seriesId: 12});
+  const future = calendarEvent({id: 2, title: 'Ближайший повтор', recurring: true, seriesId: 12});
+  const later = calendarEvent({id: 3, title: 'Следующий повтор', eventAt: '2026-11-18T14:00:00Z', recurring: true, seriesId: 12});
+  const other = calendarEvent({id: 4, title: 'Другая серия', recurring: true, seriesId: 13});
+  const f = await calendarUi({initial: [past, future, later, other]});
+  const open = () => {
+    const row = f.root().findAllByType(f.Row).find(item => item.props.ev.id === future.id);
+    return f.click(row.findByProps({'aria-label': 'Удалить'}));
+  };
+  await open();
+  assert.equal(f.pending('DELETE').length, 0);
+  assert.ok(f.button('Удалить только это событие'));
+  await f.click(f.button('Отмена'));
+  assert.equal(f.pending('DELETE').length, 0);
+  await open();
+  await f.click(f.button('Остановить все будущие повторы'));
+  const initial = f.pending('DELETE')[0];
+  assert.equal(initial.url, '/api/webapp/recurring-events/12');
+  await f.reply(initial, {error: 'Сбой'}, 500);
+  await f.click(f.button('Повторить удаление'));
+  const retry = f.pending('DELETE')[0];
+  assert.equal(retry.url, initial.url);
+  await f.reply(retry, {ok: true, removedIds: [2, 3], historyIds: [1]});
+  assert.match(f.content(), /Прошедший повтор/);
+  assert.match(f.content(), /Другая серия/);
+  assert.doesNotMatch(f.content(), /Ближайший повтор|Следующий повтор/);
+  await f.unmount();
+});
+
 test('network save failure is understandable and keeps the draft', async () => {
   const f = await calendarUi({initial: []}); await f.openAdd(); await f.change(f.input('Что нужно сделать'), 'Черновик без сети');
   await f.click(f.button('Добавить')); await f.reject(f.pending('POST')[0]);

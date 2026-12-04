@@ -40,6 +40,7 @@ export default async function handler(req, res) {
         hasReminder: !!e.remind_at,
         remindOffsetMinutes: eventOffset(e),
         recurring: !!e.recurring_id,
+        seriesId: e.recurring_id ?? null,
         done: !!e.done_at,
         doneAt: e.done_at || null,
       })),
