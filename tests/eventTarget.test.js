@@ -124,6 +124,60 @@ test('strict word matching allows cases, short names, and distinguishes Ivan fro
   assert.equal(titleMatches('Встреча с Петром', 'встреча Иваном'), false);
 });
 
+for (const entry of ['Telegram text', 'Telegram voice', 'calendar']) {
+  test(`${entry}: stopping a series cancels future repeats and reminders without erasing history`, async () => {
+    const f = fixture({now: '2026-12-04T15:00:00Z'});
+    const series = template(f, 80, 5, '14:30', 'Собрание хора');
+    const other = template(f, 81, 5, '14:45', 'Собрание театра');
+    const foreign = {...template(f, 82, 5, '14:30', 'Собрание хора'), chat_id: 2};
+    f.templates[2] = foreign;
+    const past = event(f, series.title, '2026-12-04T14:30:00Z');
+    past.recurring_id = series.id;
+    past.reminded = false;
+    past.reminded2 = false;
+    const future = event(f, series.title, '2026-12-11T14:30:00Z');
+    future.recurring_id = series.id;
+    const unrelated = event(f, other.title, '2026-12-11T14:45:00Z');
+    unrelated.recurring_id = other.id;
+    const pastBefore = {...past};
+    const otherBefore = {...unrelated};
+
+    if (entry === 'calendar') {
+      const cancel = id => f.api('DELETE', null, id, {}, {}, 'recurring-events');
+      const denied = await cancel(foreign.id);
+      assert.equal(denied.response.removedIds.length, 0);
+      assert.ok(f.templates.includes(foreign));
+      const result = await cancel(series.id);
+      assert.equal(result.status, 200);
+      assert.deepEqual([...result.response.removedIds], [future.id]);
+      assert.deepEqual([...result.response.historyIds], [past.id]);
+      assert.equal((await cancel(series.id)).response.removedIds.length, 0);
+    } else {
+      const command = entry === 'Telegram voice' ? 'удали все будущие повторы собрания хора' : 'удали собрание хора навсегда';
+      await f.send(command, {intent: 'delete_event', title: 'собрание'}, entry === 'Telegram voice');
+      assert.match(f.replies.at(-1), /Остановил повторение/);
+    }
+
+    assert.deepEqual(f.templates, [other, foreign]);
+    assert.deepEqual(f.events, [past, unrelated]);
+    assert.deepEqual(past, {...pastBefore, recurring_id: null, remind_at: null});
+    assert.deepEqual(unrelated, otherBefore);
+    assert.equal((await f.cron()).sent, 0);
+    assert.equal(f.events.some(ev => ev.recurring_id === series.id), false);
+  });
+}
+
+test('a series word inside a quoted event title does not expand deletion', async () => {
+  const f = fixture();
+  const title = 'Собрание навсегда';
+  const series = template(f, 80, 1, '10:00', title);
+  const occurrence = event(f, title);
+  occurrence.recurring_id = series.id;
+  await f.send('удали «Собрание навсегда»', {intent: 'delete_event'});
+  assert.equal(f.events.length, 0);
+  assert.deepEqual(f.templates, [series]);
+});
+
 test('numeric dates, source times and quoted office names parse without losing constraints', () => {
   const q = parseSelector('встреча с Иваном 23.11.2099 в 10-30', '+05:00');
   assert.equal(q.date, '2099-11-23'); assert.equal(q.time, '10:30');

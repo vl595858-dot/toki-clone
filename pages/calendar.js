@@ -295,9 +295,18 @@ function Planner({ initData, tzOffset }) {
     return patchEvent(ev.id, body);
   };
 
-  const remove = async ev => {
-    const saved = await save(`event:${ev.id}`, `/api/webapp/events/${ev.id}`, { method: "DELETE" },
-      list => list.filter(item => item.id !== ev.id));
+  const remove = async (ev, entireSeries) => {
+    const saved = entireSeries
+      ? await save(`series:${ev.seriesId}`, `/api/webapp/recurring-events/${ev.seriesId}`, { method: "DELETE" },
+        (list, result) => {
+          const removed = new Set(result.removedIds);
+          const history = new Set(result.historyIds);
+          return list.filter(item => !removed.has(item.id)).map(item => history.has(item.id)
+            ? { ...item, recurring: false, seriesId: null, hasReminder: false, remindOffsetMinutes: -1 }
+            : item);
+        })
+      : await save(`event:${ev.id}`, `/api/webapp/events/${ev.id}`, { method: "DELETE" },
+        list => list.filter(item => item.id !== ev.id));
     if (saved) closeMenu(ev.id);
     return saved;
   };
@@ -407,7 +416,7 @@ function Day({ date, today, items, onDelete, onEdit, onMove, onEditingChange, bu
 
   const row = (ev) => (
     <Row key={ev.id} ev={ev} isPast={isPast}
-      onDelete={() => onDelete(ev)}
+      onDelete={entireSeries => onDelete(ev, entireSeries)}
       onEdit={(t, tm, r) => onEdit(ev, t, tm, r)} onMove={destination => onMove(ev, destination)}
       menuOpen={menuFor === ev.id} onMenu={() => onMenu(ev)} onCloseMenu={() => onCloseMenu(ev.id)}
       base={isPast ? today : date} onEditingChange={onEditingChange} busy={busy} tzOffset={tzOffset} />
@@ -433,7 +442,15 @@ function Day({ date, today, items, onDelete, onEdit, onMove, onEditingChange, bu
 
 function Row({ ev, isPast, onDelete, onEdit, onMove, menuOpen, onMenu, onCloseMenu, base, onEditingChange, busy, tzOffset }) {
   const [editing, setEditing] = useState(false);
-  const deletion = useAction(onDelete);
+  const [chooseDeletion, setChooseDeletion] = useState(false);
+  const attemptedSeries = useRef(false);
+  const deletion = useAction(async (entireSeries = false) => {
+    attemptedSeries.current = entireSeries;
+    return onDelete(entireSeries);
+  });
+  const remove = async (entireSeries = false) => {
+    if (await deletion.run(entireSeries)) setChooseDeletion(false);
+  };
   useEffect(() => () => onEditingChange(ev.id, null), [ev.id, onEditingChange]);
   const startEditing = () => { if (busy) return; onCloseMenu(); onEditingChange(ev.id, ev); setEditing(true); };
   const closeEditing = () => { setEditing(false); onEditingChange(ev.id, null); };
@@ -462,10 +479,15 @@ function Row({ ev, isPast, onDelete, onEdit, onMove, menuOpen, onMenu, onCloseMe
           )}
         </div>
         {!isPast && <button disabled={busy} onClick={onMenu} style={{ ...chip, padding: "5px 8px", color: C.accent, background: C.accentSoft }} aria-label="Перенести">Перенос</button>}
-        <button disabled={deletion.saving} onClick={() => deletion.run()} style={{ border: "none", background: "transparent", color: C.line, fontSize: 17, cursor: "pointer", padding: "0 2px" }} aria-label="Удалить">×</button>
+        <button disabled={busy || deletion.saving} onClick={() => ev.seriesId ? setChooseDeletion(true) : remove()} style={{ border: "none", background: "transparent", color: C.line, fontSize: 17, cursor: "pointer", padding: "0 2px" }} aria-label="Удалить">×</button>
       </div>
+      {chooseDeletion && <div role="group" aria-label="Удаление повторяющегося дела" style={{ display: "flex", flexWrap: "wrap", gap: 6, paddingBottom: 8 }}>
+        <button disabled={busy || deletion.saving} onClick={() => remove()} style={chip}>Удалить только это событие</button>
+        <button disabled={busy || deletion.saving} onClick={() => remove(true)} style={{ ...chip, color: C.warn }}>Остановить все будущие повторы</button>
+        <button disabled={deletion.saving} onClick={() => setChooseDeletion(false)} style={chip}>Отмена</button>
+      </div>}
       {deletion.error && <div role="alert" style={{ color: C.warn, fontSize: 13 }}>
-        Не удалось удалить. {deletion.error} <button disabled={deletion.saving} onClick={() => deletion.run()} style={chip}>Повторить удаление</button>
+        Не удалось удалить. {deletion.error} <button disabled={busy || deletion.saving} onClick={() => remove(attemptedSeries.current)} style={chip}>Повторить удаление</button>
       </div>}
       {menuOpen && <Move event={ev} base={base} past={isPast} tzOffset={tzOffset} onPick={onMove} onClose={onCloseMenu} />}
     </div>
