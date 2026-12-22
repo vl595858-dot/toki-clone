@@ -72,6 +72,7 @@ for (const voice of [false, true]) {
   test(`${mode}: move preserves legacy off, at-event and interval, and honors explicit replacement`, async () => {
     for (const offset of [-1, 0, 95]) {
       const f = fixture(); const ev = f.seed(offset);
+      await f.callback('rem:move:' + ev.id);
       await f.send('перенеси на завтра в 14:00', move, voice);
       assert.equal(settings.eventOffset(ev), offset);
       assert.equal(ev.reminded, false);
@@ -192,6 +193,7 @@ test('series move preserves disabled and custom intervals of existing occurrence
   const second = f.seed(95); second.recurring_id = 10; second.event_at = '2099-05-06T12:00:00.000Z'; second.remind_at = settings.reminderAt(second.event_at, 95);
   f.ctx.last_event_id = ev.id;
   f.templates.push({id: 10, chat_id: 1, title: 'Встреча', frequency: 'daily', time: '12:00', remind_offset_minutes: 60});
+  await f.callback('rem:move:' + ev.id);
   await f.send('перенеси в 14:00 навсегда', move);
   assert.equal(settings.eventOffset(f.events[0]), -1);
   assert.equal(settings.eventOffset(f.events[1]), 95);

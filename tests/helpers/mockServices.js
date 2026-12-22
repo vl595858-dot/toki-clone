@@ -125,6 +125,7 @@ function fixture(options = {}) {
         const value = pieces.join('=').trim();
         row[column.trim()] = value.startsWith('$') ? args[Number(value.slice(1)) - 1]
           : value === 'NULL' ? null : value === 'FALSE' ? false : value === 'TRUE' ? true
+          : value === 'now()' ? new Clock().toISOString()
           : value.startsWith('CASE WHEN remind_at IS NULL') ? previous.remind_at == null ? false : previous.reminded2
           : (() => {throw new Error(`Unhandled assignment ${value}`);})();
       }

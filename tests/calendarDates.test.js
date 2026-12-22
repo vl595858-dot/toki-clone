@@ -88,10 +88,10 @@ for (const voice of [false, true]) {
       assert.equal(f.events[0].event_at, '2096-02-29T12:00:00.000Z');
     }
   });
-  test(`${mode}: creation uses the explicit relative day even if the model date is invalid`, async () => {
+  test(`${mode}: a bare move needs a selection and creation uses the explicit relative day`, async () => {
     const f = fixture({now: '2026-11-30T12:43:00Z'}); const ev = f.seed(60); const before = {...ev};
     await f.send('перенеси его на завтра', {...move, event_date: '2100-02-29'}, voice);
-    assert.deepEqual(ev, before); assert.match(f.replies.at(-1), /календарной даты нет/);
+    assert.deepEqual(ev, before); assert.match(f.replies.at(-1), /Уточни, какое дело перенести/);
     await f.send('создай встречу завтра', {...create, event_date: '2099-02-30'}, voice);
     assert.equal(f.events[1]?.event_at, '2026-12-01T12:00:00.000Z');
   });

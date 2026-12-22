@@ -307,7 +307,7 @@ test('after deleting a named event, a pronoun cannot silently fall back to earli
   assert.equal(f.ctx.last_event_id, null);
   await f.send('перенеси его на завтра', move);
   assert.equal(peter.event_at, '2099-11-23T10:00:00.000Z');
-  assert.match(f.replies.at(-1), /Не помню/);
+  assert.match(f.replies.at(-1), /Уточни, какое дело перенести/);
 });
 
 test('rename still preserves quoted forever words and office names across quote styles', () => {
