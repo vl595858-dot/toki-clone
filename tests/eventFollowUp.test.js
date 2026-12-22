@@ -108,7 +108,65 @@ for (const voice of [false, true]) {
     assert.equal(f.ctx.pending, null);
     assert.match(f.replies.at(-1), /15:15/);
   });
+
+  test(mode + ': «перенеси на завтра на 12» moves only the selected occurrence', async () => {
+    const f = setup();
+    const selected = seed(f, 'найти деньги для кредитов');
+    const other = seed(f, 'собрание по маркетингу', '2026-11-30T08:00:00.000Z');
+    const duplicate = seed(f, other.title, '2026-12-02T08:00:00.000Z');
+    other.reminded = false;
+    f.ctx.last_event_id = duplicate.id;
+    await f.callback('rem:move:' + selected.id);
+    assert.equal((await f.cron()).sent, 1);
+    const unrelatedBefore = [{ ...other }, { ...duplicate }];
+    assert.equal(f.ctx.pending.selection.id, selected.id);
+    f.parseFailure = true;
+    await f.send('перенеси на завтра на 12', {}, voice);
+    assert.equal(selected.event_at, '2026-12-01T07:00:00.000Z');
+    assert.deepEqual([other, duplicate], unrelatedBefore);
+    assert.match(f.replies.at(-1), /найти деньги для кредитов/);
+    assert.equal(f.ctx.pending, null);
+  });
 }
+
+test('an unrecognized date reply keeps the selection and makes no edit', async () => {
+  const f = setup();
+  const selected = seed(f);
+  const other = seed(f, 'купить кофе', '2026-11-30T13:00:00.000Z');
+  const before = f.events.map(event => ({ ...event }));
+  f.ctx.last_event_id = other.id;
+  await f.callback('rem:move:' + selected.id);
+  f.parseFailure = true;
+  await f.send('перенеси на завтра часиков на 12', {});
+  assert.equal(f.ctx.pending.selection.id, selected.id);
+  assert.deepEqual(f.events, before);
+  assert.match(f.replies.at(-1), /На какое время перенести/);
+});
+
+test('a stale reminder prompt cannot change the remembered event', async () => {
+  const f = setup();
+  const other = seed(f, 'купить кофе');
+  const before = { ...other };
+  f.ctx.last_event_id = other.id;
+  f.ctx.pending = { type: 'reminder_offset', expires_at: Date.parse(NOW) + 60_000 };
+  await f.send('за 30 минут', {});
+  assert.deepEqual(other, before);
+  assert.match(f.replies.at(-1), /для какого дела/);
+});
+
+test('the Done button updates only its own occurrence when titles match', async () => {
+  const f = setup();
+  const selected = seed(f);
+  const sameTitle = seed(f, selected.title, '2026-11-30T13:00:00.000Z');
+  const foreign = seed(f, selected.title, '2026-11-30T13:30:00.000Z');
+  foreign.chat_id = 2;
+  f.ctx.last_event_id = sameTitle.id;
+  await f.callback('rem:done:' + selected.id);
+  await f.callback('rem:done:' + foreign.id);
+  assert.equal(selected.done_at, new Date(NOW).toISOString());
+  assert.equal(sameTitle.done_at, null);
+  assert.equal(foreign.done_at, null);
+});
 
 test('a time-only move keeps the original reminder interval', async () => {
   const f = setup();
@@ -182,7 +240,7 @@ test('a failed new task does not leave short corrections attached to an older ta
 });
 
 test('expired, cancelled or missing button selections never move another event', async () => {
-  for (const reason of ['expired', 'cancelled', 'missing', 'calendar']) {
+  for (const reason of ['expired', 'cancelled', 'missing', 'calendar', 'missing-selection']) {
     const f = setup();
     const selected = seed(f);
     const other = seed(f, 'купить кофе', '2026-11-30T13:00:00.000Z');
@@ -192,7 +250,11 @@ test('expired, cancelled or missing button selections never move another event',
     if (reason === 'cancelled') await f.send('отмена', {});
     if (reason === 'missing') f.events.shift();
     if (reason === 'calendar') await f.send('/calendar', {});
-    await f.send('через три часа', { intent: 'reschedule_event', refers_to_last: true, event_relative_minutes: 180 });
+    if (reason === 'missing-selection') {
+      delete f.ctx.pending.selection;
+      f.ctx.last_event_id = other.id;
+    }
+    await f.send('перенеси на завтра на 12', { intent: 'reschedule_event', event_date: '2026-12-01', event_time: '12:00' });
     assert.deepEqual(other, before, reason);
     assert.equal(selected.event_at, '2026-11-30T07:00:00.000Z', reason);
     assert.equal(f.ctx.pending, null);
