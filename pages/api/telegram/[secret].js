@@ -28,9 +28,10 @@ const { unquotedText } = require("../../../lib/reminderInterval");
 const { dateInputError } = require("../../../lib/dateInput");
 const { historicalListScope, utcIsoToLocalParts } = require("../../../lib/time");
 const { CANCEL, eventDialog, correctionText, eventTimeReply, explicitRelativeEventSchedule } = require("../../../lib/eventFollowUp");
-const { handlePlusCommand, handlePlusLink, handlePromo, handlePromoDuration } = require("../../../lib/handlers/plus");
+const { handlePlusCommand, handlePromo, handlePromoDuration } = require("../../../lib/handlers/plus");
 const { charge, release } = require("../../../lib/plusPlans");
 const { limitMessages } = require("../../../lib/plusPlanLimits");
+const { handleWebKey } = require("../../../lib/handlers/webPlanner");
 const { processUpdate } = require("../../../lib/dedupe");
 
 
@@ -62,7 +63,6 @@ export default async function handler(req, res) {
       if (data.startsWith("rem:")) await handleReminderButton(cq);
       else if (data.startsWith("doc:")) await handleDocButton(cq);
       else if (data.startsWith("promo:")) await handlePromoDuration(cq);
-      else if (data.startsWith("plus:")) await handlePlusLink(cq);
       else await handleCallbackQuery(cq);
     });
   } catch (error) {
@@ -109,9 +109,19 @@ async function handleUpdate(update) {
     }
   };
   const plusStart = /^\/start(?:@\w+)? plus_(\S+)$/.exec(message.text?.trim() || "");
-  if (plusStart || /^\/plus(?:@\w+)?$/.test(message.text?.trim() || "")) {
+  if (plusStart) {
     await leaveDialog();
-    await handlePlusCommand(message, plusStart?.[1]);
+    await sendMessage(chatId, "Этот тестовый заказ больше недоступен.");
+    return;
+  }
+  if (/^\/plus(?:@\w+)?$/.test(message.text?.trim() || "")) {
+    await leaveDialog();
+    await handlePlusCommand(message);
+    return;
+  }
+  if (/^\/webkey(?:@\w+)?$/.test(message.text?.trim() || "")) {
+    await leaveDialog();
+    await handleWebKey(message);
     return;
   }
 
