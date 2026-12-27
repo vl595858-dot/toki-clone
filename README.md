@@ -53,7 +53,7 @@ Settings → Environment Variables, добавь переменные:
 | `TELEGRAM_BOT_TOKEN` | токен из шага 1 |
 | `TELEGRAM_WEBHOOK_SECRET` | любая случайная строка, придумай сама |
 | `SETUP_KEY` | отдельная случайная строка для служебной настройки; после регистрации можно удалить |
-| `APP_URL` | доверенный адрес приложения, например `https://toki-clone.vercel.app`; на Vercel можно использовать системную `VERCEL_PROJECT_PRODUCTION_URL` |
+| `APP_URL` | доверенный HTTPS-адрес вебхука, календаря и конвертера. На своём сервере укажи публичный адрес приложения. На Vercel можно использовать системную `VERCEL_PROJECT_PRODUCTION_URL` |
 | `DATABASE_URL` | строка из шага 2 |
 | `OPENAI_API_KEY` | ключ из шага 3 |
 | `CRON_SECRET` | ещё одна случайная строка |
