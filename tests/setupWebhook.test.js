@@ -3,12 +3,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
+const appOrigin = require('../lib/appOrigin');
 const source = fs.readFileSync('pages/api/setup-webhook.js', 'utf8').replace('export default async function handler', 'module.exports = async function handler');
 const configured = { SETUP_KEY: 'test-admin', TELEGRAM_WEBHOOK_SECRET: 'test-hook', APP_URL: 'https://trusted.example' };
 async function request(req = {}, env = configured, result = true) {
   const calls = [], logs = [], module = {exports: {}};
   vm.runInNewContext(source, {module, Buffer, URL, process: {env}, console: {error: (...args) => logs.push(args)},
-    require: name => name === 'crypto' ? crypto : {setWebhook: async url => {calls.push(url); if (result instanceof Error) throw result; return result;}}});
+    require: name => {
+      if (name === 'crypto') return crypto;
+      if (name === '../../lib/appOrigin') return appOrigin;
+      assert.equal(name, '../../lib/telegram');
+      return {setWebhook: async url => {calls.push(url); if (result instanceof Error) throw result; return result;}};
+    }});
   let status, body;
   const headers = {};
   await module.exports({method: 'POST', query: {}, headers: {authorization: 'Bearer test-admin', host: 'attacker.example', 'x-forwarded-host': 'attacker.example'}, ...req},
@@ -61,3 +67,4 @@ test('setWebhook uses POST body and timeout, validates Telegram acknowledgement'
     assert.equal(await module.exports.setWebhook('https://trusted.example/api/telegram/test-hook'), response.ok && response.status===200 && (await response.json()).ok===true);
   }
 });
+
