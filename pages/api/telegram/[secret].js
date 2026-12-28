@@ -29,6 +29,7 @@ const { dateInputError } = require("../../../lib/dateInput");
 const { historicalListScope, utcIsoToLocalParts } = require("../../../lib/time");
 const { CANCEL, eventDialog, correctionText, eventTimeReply, explicitRelativeEventSchedule } = require("../../../lib/eventFollowUp");
 const { handlePlusCommand, handlePlusLink, handlePromo, handlePromoDuration } = require("../../../lib/handlers/plus");
+const { handlePurchaseStart, handlePurchaseLink } = require("../../../lib/handlers/plusPurchase");
 const { charge, release } = require("../../../lib/plusPlans");
 const { limitMessages } = require("../../../lib/plusPlanLimits");
 const { processUpdate } = require("../../../lib/dedupe");
@@ -63,6 +64,7 @@ export default async function handler(req, res) {
       else if (data.startsWith("doc:")) await handleDocButton(cq);
       else if (data.startsWith("promo:")) await handlePromoDuration(cq);
       else if (data.startsWith("plus:")) await handlePlusLink(cq);
+      else if (data.startsWith("purchase:")) await handlePurchaseLink(cq);
       else await handleCallbackQuery(cq);
     });
   } catch (error) {
@@ -112,6 +114,12 @@ async function handleUpdate(update) {
   if (plusStart || /^\/plus(?:@\w+)?$/.test(message.text?.trim() || "")) {
     await leaveDialog();
     await handlePlusCommand(message, plusStart?.[1]);
+    return;
+  }
+
+  const purchaseStart = /^\/start(?:@\w+)? purchase_(\S+)$/.exec(message.text?.trim() || "");
+  if (purchaseStart) {
+    await handlePurchaseStart(message, purchaseStart[1]);
     return;
   }
 

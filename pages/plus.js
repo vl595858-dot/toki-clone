@@ -1,11 +1,13 @@
 import Head from 'next/head';
 import { useEffect, useState } from 'react';
+import PlusPurchase from '../components/PlusPurchase';
 import { price as launchPrice, durationDays } from '../lib/plusPricing';
 
 const publicBotUrl = 'https://t.me/moideladelishki_bot';
 
 export async function getServerSideProps() {
   const { config } = require('../lib/plusPayments');
+  const { checkoutEnabled, purchaseConfig, privacyPolicy } = require('../lib/plusPurchaseConfig');
   const settings = config();
   const { PLUS_SELLER_NAME, PLUS_SELLER_INN, PLUS_SELLER_OGRNIP, PLUS_SUPPORT_EMAIL, PLUS_SUPPORT_PHONE } = process.env;
   const seller = PLUS_SELLER_NAME && PLUS_SELLER_INN && PLUS_SELLER_OGRNIP && PLUS_SUPPORT_EMAIL
@@ -15,11 +17,13 @@ export async function getServerSideProps() {
   return { props: {
     seller,
     testCheckout: Boolean(settings),
+    purchaseMode: checkoutEnabled() ? purchaseConfig().mode : null,
+    privacyUrl: privacyPolicy(),
     botUrl: settings ? `https://t.me/${settings.bot}` : publicBotUrl,
   } };
 }
 
-export default function PlusPage({ testCheckout, botUrl, seller }) {
+export default function PlusPage({ testCheckout, purchaseMode, privacyUrl, botUrl, seller }) {
   return (
     <>
       <Head>
@@ -48,7 +52,7 @@ export default function PlusPage({ testCheckout, botUrl, seller }) {
           </figure>
         </section>
         <section className="plans wrap" id="plans" aria-labelledby="plan-title">
-          <h2 id="plan-title">Тарифы при запуске оплаты</h2>
+          <h2 id="plan-title">{purchaseMode === 'live' ? 'Тарифы' : 'Тарифы при запуске оплаты'}</h2>
           <div className="cards">
             <article className="card">
               <h3>Бесплатный</h3>
@@ -68,7 +72,7 @@ export default function PlusPage({ testCheckout, botUrl, seller }) {
                 <li>До 120 голосовых за 30 дней</li>
                 <li>Разбор до 30 скриншотов билетов, записей и счетов</li>
               </ul>
-              {testCheckout
+              {purchaseMode ? <PlusPurchase mode={purchaseMode} price={launchPrice} privacyUrl={privacyUrl} /> : testCheckout
                 ? <TestCheckout />
                 : <p className="status">Оплата пока недоступна. Подключаем ЮKassa.</p>}
             </article>
@@ -76,13 +80,13 @@ export default function PlusPage({ testCheckout, botUrl, seller }) {
         </section>
         <section className="details wrap" id="access" aria-labelledby="access-title">
           <h2 id="access-title">Как получить Плюс</h2>
-          <p>После запуска оплаты войдите на сайте через Telegram и оплатите 290 ₽ картой или через СБП. Когда ЮKassa подтвердит платёж, Плюс включится в боте на том же аккаунте на 30 дней. Оплата разовая.</p>
+          <p>{purchaseMode === 'live' ? 'Подтвердите' : 'После запуска оплаты подтвердите'} аккаунт в Telegram и оплатите {launchPrice} ₽ на сайте. Когда ЮKassa подтвердит платёж, Плюс включится в боте на том же аккаунте на {durationDays} дней. Оплата разовая.</p>
         </section>
         {seller && (
           <>
             <section className="details wrap" aria-labelledby="terms-title">
               <h2 id="terms-title">Публичная оферта</h2>
-              <p className="status">Проект условий. Оплата пока недоступна.</p>
+              {purchaseMode !== 'live' && <p className="status">Проект условий. Оплата пока недоступна.</p>}
               <details className="offer">
                 <summary>Условия платного доступа</summary>
                 <div>
