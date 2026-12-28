@@ -154,6 +154,15 @@ export default async function handler(req, res) {
       console.error("calendar request cleanup failed", error.code || error.name);
     }
 
+    if (process.env.PLUS_PURCHASE_ACCESS === "1") {
+      try {
+        await db.query(`UPDATE plus_purchase_orders SET receipt_email = NULL WHERE receipt_email IS NOT NULL
+          AND checkout_started_at <= statement_timestamp() - interval '23 hours'`);
+      } catch (error) {
+        console.error("purchase receipt email cleanup failed", error.code || error.name);
+      }
+    }
+
     res.status(200).json({
       checked: rows.length, processed: sent, sent, failed, skipped, regenerated, seriesFailed,
       dayBefore, dayBeforeFailed, cleaned, cleanupFailed,
